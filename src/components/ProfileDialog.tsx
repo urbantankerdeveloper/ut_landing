@@ -4,7 +4,7 @@ import { Check, ImagePlus, UserRound } from 'lucide-react'
 import { ApiError } from '../api/client'
 import { authApi, type AuthUser } from '../api/auth'
 import { customerApi } from '../api/customer'
-import { useAuthStore } from '../stores/authStore'
+import { updateStoredUserProfile } from '../stores/authStore'
 import { customerQueryKeys } from '../hooks/useCustomerData'
 import { prepareSelfieJpeg } from '../utils/selfiePhoto'
 import { Modal } from './Modal'
@@ -39,23 +39,26 @@ export function ProfileDialog({ user, initialPhotoUrl, onClose }: {
   const [notice, setNotice] = useState<string | null>(null)
   const digitRefs = useRef<Array<HTMLInputElement | null>>([])
   const photoPreviewUrl = useRef<string | null>(null)
-  const setAuthUser = useAuthStore((state) => state.setUser)
   const queryClient = useQueryClient()
+  const userRef = useRef(user)
+  useEffect(() => {
+    userRef.current = user
+  }, [user])
 
   useEffect(() => {
     let active = true
     customerApi.profile().then((profile) => {
       if (!active) return
-      setName(profile.name || user.name)
-      setEmail(profile.email || user.email || '')
-      setPhone(profile.phone || user.phone || '')
+      setName(profile.name || userRef.current.name)
+      setEmail(profile.email || userRef.current.email || '')
+      setPhone(profile.phone || userRef.current.phone || '')
     }).catch(() => {
       if (active) setProfileLoadFailed(true)
     }).finally(() => {
       if (active) setProfileLoading(false)
     })
     return () => { active = false }
-  }, [user.email, user.id, user.name, user.phone])
+  }, [user.id])
 
   useEffect(() => {
     let active = true
@@ -170,9 +173,11 @@ export function ProfileDialog({ user, initialPhotoUrl, onClose }: {
         ...(phoneChanged ? { phone: phoneDigits, phoneVerificationChallengeId: phoneChallenge! } : {}),
         ...(emailChanged ? { emailVerificationChallengeId: emailChallenge! } : {}),
       })
-      const current = useAuthStore.getState().user
-      if (current) setAuthUser({ ...current, name: saved.name, email: saved.email, phone: saved.phone, phoneVerified: saved.phoneVerified })
-      await queryClient.invalidateQueries({ queryKey: customerQueryKeys.profile })
+      updateStoredUserProfile(saved)
+      queryClient.setQueryData(customerQueryKeys.profile, saved)
+      setName(saved.name)
+      setEmail(saved.email)
+      setPhone(saved.phone)
       if (photo) {
         try {
           await authApi.uploadProfileSelfie(await prepareSelfieJpeg(photo))
