@@ -30,6 +30,23 @@ Phase 0 (recon and threat model) is complete. No exploit or fix has been claimed
 2. Confirm the Razorpay live key secret and webhook secret exist only in backend environment variables.
 3. Rotate any provider credential if it was ever placed in a real committed `.env`, source file or build artifact.
 
+## Final verification
+
+- Backend: 62 test files, 509 tests passed.
+- Web: 25 test files, 95 tests passed.
+- Web lint and production build passed.
+- Flutter: full test suite passed and `flutter analyze` reported no issues.
+- Backend and web production dependency audits found 0 vulnerabilities.
+- No public source maps or public environment/signing files were found in generated deployment artifacts.
+
+## Phase 9 manual actions
+
+1. Verify Google Maps restrictions in the Google Cloud console.
+2. Verify Razorpay test/live key separation and webhook secret configuration.
+3. Set `REDIS_URL` to a TLS-protected instance before horizontal scaling.
+4. Restrict Supabase service-role and storage access to server-only environments.
+5. Confirm Render and Hostinger environment variables, CORS origins and HTTPS redirects.
+
 ## Phase 2 notes
 
 - OTP challenges use HMAC-stored codes, SQL attempt counters, expiry checks and five-attempt limits.
