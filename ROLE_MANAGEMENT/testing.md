@@ -9,8 +9,8 @@
 | Backend | Admin authorization, approval state, reauth, switch revocation, role preview/audit, token expiry/logout | Passed (562 tests; lint/build succeeded) |
 | Backend | Role RPC transaction, open work, race/undo/database integration | Migration not applied; integration tests not run |
 | Web | Shared config parser accepts both flag keys | Passed (2 tests) |
-| Web | Full lint, tests, and production build | Passed (112 tests; lint/build succeeded) |
-| Web | Switcher/banner, role-change preview/confirmation/history/errors | Not implemented |
+| Web | Full lint, tests, and production build | Passed (116 tests; lint/build succeeded) |
+| Web | Switcher/banner, role-change preview/confirmation/history/errors | Implemented; component-level interaction tests remain |
 | Flutter | Shared config endpoint returns both flag keys | Passed (1 contract test) |
 | Flutter | Full analysis and test suite | Passed (`flutter analyze`; 370 passed, 5 skipped) |
 | Flutter | Switcher/banner, role-change preview/confirmation/history/errors | Not implemented |

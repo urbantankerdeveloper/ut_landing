@@ -141,7 +141,7 @@ async function requestWithRetries<T>(path: string, init: RequestInit, retry: boo
 
 async function apiFetchOnce<T>(path: string, init: RequestInit, retry: boolean, timeoutMs?: number): Promise<T> {
   const auth = useAuthStore.getState()
-  if (retry && auth.user && !auth.accessToken && !path.startsWith('/auth/')) {
+  if (retry && auth.user && !auth.accessToken && !auth.switched && !path.startsWith('/auth/')) {
     if (!await refreshSession()) return apiFetchOnce<T>(path, init, false, timeoutMs)
   }
 
@@ -152,7 +152,7 @@ async function apiFetchOnce<T>(path: string, init: RequestInit, retry: boolean, 
     const authorization = authHeaders().Authorization
     if (authorization && !headers.has('Authorization')) headers.set('Authorization', authorization)
     const response = await fetch(`${API_URL}${path}`, { ...init, headers, credentials: 'include', signal: timed.signal })
-    if (response.status === 401 && retry && !path.startsWith('/auth/')) {
+    if (response.status === 401 && retry && !auth.switched && !path.startsWith('/auth/')) {
       try {
         if (await refreshSession()) return await apiFetchOnce<T>(path, init, false, timeoutMs)
       } catch (error) {

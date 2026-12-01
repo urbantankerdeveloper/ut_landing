@@ -25,7 +25,6 @@ import {
   revokeRoleFeatureSession,
   roleFeatureClient,
   roleFeatureDevice,
-  type AdminRole,
   type RoleFeaturePurpose,
 } from '../services/roleSwitchSessions.js'
 import { config } from '../config.js'

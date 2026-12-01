@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { adminAccessApi, type AdminUserRecord } from '../api/adminAccess'
 import { useFeatureFlags } from '../hooks/useFeatureFlags'
 import { describeError } from '../utils/notify'
+import { AdminRoleManagementPanel } from './AdminRoleManagementPanel'
 
 const queryKey = ['admin', 'admin-users']
 
@@ -102,5 +103,6 @@ export function AdminAccessRequestsScreen({ onNotice }: { onNotice: (message: st
               ? <p className="auth-intro">Admin approval is off. Existing approved accounts can still be deactivated or reactivated.</p>
               : null}
         </>}
+    {featureFlags.data?.adminRoleManagement === true && <AdminRoleManagementPanel onNotice={onNotice} />}
   </section>
 }

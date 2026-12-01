@@ -16,6 +16,7 @@ import { workspaceContent as w } from '../content/workspace'
 import { realtimeContent } from '../content/realtime'
 import { useRealtimeNotificationStore } from '../stores/realtimeNotificationStore'
 import { useVendorOrderRequestStore } from '../stores/vendorOrderRequestStore'
+import { AdminRoleSwitcher } from '../components/AdminRoleSwitcher'
 const WorkspaceContent = lazyWithRetry(() => import('./WorkspaceContent').then(({ WorkspaceContent: content }) => ({ default: content })))
 const profileMenuEnabled = import.meta.env.VITE_PROFILE_MENU_ENABLED === 'true'
 
@@ -140,6 +141,7 @@ export default function WorkspaceScreen() {
         <span className="topbar-title">{visibleActiveItem === 'overview' ? data.title : data.nav.find((item) => item.key === visibleActiveItem)?.label}</span>
         <div className="topbar-identity">
           <button className="topbar-home" onClick={showWorkspaceOverview}>{w.shell.home}</button>
+          {user?.role === 'admin' && featureFlags.data?.adminRoleSwitcher === true && <AdminRoleSwitcher onNotice={addNotice} />}
           <button className="workspace-profile-trigger" type="button" onClick={() => setProfileOpen(true)} aria-label={`Open ${displayName}'s profile`}><span className="workspace-avatar-new">{profilePhotoQuery.data && failedProfilePhotoUrl !== profilePhotoQuery.data ? <img src={profilePhotoQuery.data} alt="" onError={() => setFailedProfilePhotoUrl(profilePhotoQuery.data ?? null)} /> : displayName.slice(0, 1)}</span><span className="topbar-person">{displayName}</span></button>
           <button className="button button-quiet topbar-logout" onClick={logout}><LogOut size={14} /> {w.shell.logOut}</button>
         </div>
