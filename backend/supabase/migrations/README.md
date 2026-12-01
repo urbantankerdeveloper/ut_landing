@@ -23,3 +23,9 @@ preconditions for offline booking and multi-service fulfilment transitions.
 Review it against the deployed booking and fulfilment RPC definitions and apply
 it with the migration runner before enabling client replay. It is not applied
 automatically at startup.
+
+`003_admin_cancelled_booking_reassignment.sql` allows admins and dispatchers to
+reassign cancelled bookings through the assignment workflow. It clears the old
+cancellation reason and delivery OTP, and removes previous fleet assignments
+when the booking is moved to another vendor. Apply it with the migration runner
+after taking and verifying a database backup.

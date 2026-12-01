@@ -30,6 +30,21 @@ describe('booking lifecycle transitions', () => {
     expect(isBookingTransitionAllowed('arrived', 'accepted')).toBe(false)
   })
 
+  it('allows only admin and dispatcher reassignment from cancelled', () => {
+    expect(
+      isBookingTransitionAllowed('cancelled', 'vendor_assigned', 'admin'),
+    ).toBe(true)
+    expect(
+      isBookingTransitionAllowed('cancelled', 'vendor_assigned', 'dispatcher'),
+    ).toBe(true)
+    expect(
+      isBookingTransitionAllowed('cancelled', 'vendor_assigned', 'vendor'),
+    ).toBe(false)
+    expect(isBookingTransitionAllowed('cancelled', 'vendor_assigned')).toBe(
+      false,
+    )
+  })
+
   it('uses the atomic precondition RPC for replayed status transitions', async () => {
     mocks.rpc.mockResolvedValueOnce({
       data: { id: 'booking-1', reference: 'UT-1', status: 'en_route' },
