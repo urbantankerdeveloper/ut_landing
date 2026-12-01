@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   emitRealtimeToBooking: vi.fn(),
   getManualAssignmentModeEnabled: vi.fn(),
   setManualAssignmentModeEnabled: vi.fn(),
+  supabaseRpc: vi.fn(),
 }))
 
 function nextResult(table: string) {
@@ -44,7 +45,7 @@ function queryBuilder(table: string) {
 }
 
 vi.mock('../supabase.js', () => ({
-  supabase: { from: (table: string) => queryBuilder(table) },
+  supabase: { from: (table: string) => queryBuilder(table), rpc: mocks.supabaseRpc },
   authSupabase: {},
 }))
 vi.mock('../middleware/auth.js', () => ({
@@ -115,6 +116,10 @@ beforeEach(() => {
   mocks.deliveryVerificationMethod.mockReturnValue('otp')
   mocks.getManualAssignmentModeEnabled.mockResolvedValue(false)
   mocks.setManualAssignmentModeEnabled.mockImplementation(async (enabled: boolean) => enabled)
+  mocks.supabaseRpc.mockResolvedValue({
+    data: { updated: true, orderId: 'order-1', status: 'en_route' },
+    error: null,
+  })
 })
 
 describe('admin dispatch settings', () => {
@@ -282,6 +287,132 @@ describe('vendor order lifecycle events', () => {
 
     expect(response.status).toBe(200)
     expect(mocks.notifyCustomerOfBookingStatus).toHaveBeenCalledWith(BOOKING_ID, 'en_route')
+  })
+
+  it('replays a saved status only after its original server status is confirmed', async () => {
+    const mutationId = 'c0000000-0000-4000-8000-000000000001'
+    const mutation = {
+      id: mutationId,
+      actor_id: 'user-1',
+      mutation_type: 'order_transition',
+      entity_type: 'booking',
+      entity_id: BOOKING_ID,
+      payload: { action: 'status', status: 'en_route', expectedStatus: 'accepted' },
+      conflict_status: 'queued',
+    }
+    setResults('vendors', { data: { id: 'vendor-1' }, error: null })
+    setResults('bookings', {
+      data: {
+        id: BOOKING_ID,
+        reference: 'UT-1',
+        status: 'accepted',
+        vendor_id: 'vendor-1',
+        customer_id: 'cust-9',
+      },
+      error: null,
+    })
+    setResults(
+      'offline_mutations',
+      { data: mutation, error: null },
+      { data: mutation, error: null },
+      { data: { ...mutation, conflict_status: 'processing' }, error: null },
+      { data: { ...mutation, conflict_status: 'applied' }, error: null },
+    )
+    mocks.transitionBooking.mockResolvedValueOnce({
+      data: { id: BOOKING_ID, reference: 'UT-1', customer_id: 'cust-9', status: 'en_route' },
+      error: null,
+    })
+
+    const response = await request(buildApp())
+      .post(`/api/vendor/offline-mutations/${mutationId}/replay`)
+      .set('x-test-role', 'vendor')
+
+    expect(response.status).toBe(200)
+    expect(response.body.conflict_status).toBe('applied')
+    expect(mocks.transitionBooking).toHaveBeenCalledWith(expect.objectContaining({
+      bookingId: BOOKING_ID,
+      expectedStatus: 'accepted',
+      status: 'en_route',
+    }))
+  })
+
+  it('marks a saved status as a manual conflict when its precondition no longer holds', async () => {
+    const mutationId = 'c0000000-0000-4000-8000-000000000002'
+    const mutation = {
+      id: mutationId,
+      actor_id: 'user-1',
+      mutation_type: 'order_transition',
+      entity_type: 'booking',
+      entity_id: BOOKING_ID,
+      payload: { action: 'status', status: 'en_route', expectedStatus: 'accepted' },
+      conflict_status: 'queued',
+    }
+    setResults('vendors', { data: { id: 'vendor-1' }, error: null })
+    setResults('bookings', {
+      data: {
+        id: BOOKING_ID,
+        reference: 'UT-1',
+        status: 'arrived',
+        vendor_id: 'vendor-1',
+        customer_id: 'cust-9',
+      },
+      error: null,
+    })
+    setResults(
+      'offline_mutations',
+      { data: mutation, error: null },
+      { data: mutation, error: null },
+      { data: { ...mutation, conflict_status: 'processing' }, error: null },
+      { data: null, error: null },
+    )
+    mocks.transitionBooking.mockResolvedValueOnce({
+      data: null,
+      error: { message: 'OFFLINE_STATUS_CONFLICT:arrived' },
+    })
+
+    const response = await request(buildApp())
+      .post(`/api/vendor/offline-mutations/${mutationId}/replay`)
+      .set('x-test-role', 'vendor')
+
+    expect(response.status).toBe(409)
+    expect(response.body.error).toContain('status changed')
+  })
+
+  it('replays multi-service fulfilment status changes with an atomic precondition', async () => {
+    const mutationId = 'c0000000-0000-4000-8000-000000000003'
+    const mutation = {
+      id: mutationId,
+      actor_id: 'user-1',
+      mutation_type: 'fulfilment_transition',
+      entity_type: 'fulfilment',
+      entity_id: 'd0000000-0000-4000-8000-000000000001',
+      payload: { action: 'status', status: 'en_route', expectedStatus: 'accepted' },
+      conflict_status: 'queued',
+    }
+    setResults('offline_mutations',
+      { data: mutation, error: null },
+      { data: { ...mutation, conflict_status: 'processing' }, error: null },
+      { data: { ...mutation, conflict_status: 'applied' }, error: null },
+    )
+    setResults('vendors', { data: { id: 'vendor-1' }, error: null })
+    setResults('order_fulfilments', { data: { status: 'accepted' }, error: null })
+    setResults('orders', { data: { customer_id: 'cust-9', status: 'en_route' }, error: null })
+
+    const response = await request(buildApp())
+      .post(`/api/vendor/offline-mutations/${mutationId}/replay`)
+      .set('x-test-role', 'vendor')
+
+    expect(response.status).toBe(200)
+    expect(response.body.conflict_status).toBe('applied')
+    expect(mocks.supabaseRpc).toHaveBeenCalledWith(
+      'transition_multi_service_fulfilment_if_status',
+      {
+        p_fulfilment_id: mutation.entity_id,
+        p_vendor_id: 'vendor-1',
+        p_expected_status: 'accepted',
+        p_next_status: 'en_route',
+      },
+    )
   })
 
   it('emits booking.delivered and booking.updated when delivery is verified with the OTP', async () => {

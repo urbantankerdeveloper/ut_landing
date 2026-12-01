@@ -1,5 +1,16 @@
-import { describe, expect, it } from 'vitest'
-import { canCustomerCancelBooking, isBookingTransitionAllowed } from './bookingLifecycle.js'
+import { describe, expect, it, vi } from 'vitest'
+
+const mocks = vi.hoisted(() => ({
+  rpc: vi.fn(),
+  notifyDispatchersOfOrderStatus: vi.fn(),
+}))
+
+vi.mock('../supabase.js', () => ({ supabase: { rpc: mocks.rpc } }))
+vi.mock('./dispatcherNotifications.js', () => ({
+  notifyDispatchersOfOrderStatus: mocks.notifyDispatchersOfOrderStatus,
+}))
+
+import { canCustomerCancelBooking, isBookingTransitionAllowed, transitionBooking } from './bookingLifecycle.js'
 
 describe('booking lifecycle transitions', () => {
   it('allows lifecycle cancellation from active states', () => {
@@ -17,5 +28,36 @@ describe('booking lifecycle transitions', () => {
   it('prevents terminal and backwards transitions', () => {
     expect(isBookingTransitionAllowed('delivered', 'cancelled')).toBe(false)
     expect(isBookingTransitionAllowed('arrived', 'accepted')).toBe(false)
+  })
+
+  it('uses the atomic precondition RPC for replayed status transitions', async () => {
+    mocks.rpc.mockResolvedValueOnce({
+      data: { id: 'booking-1', reference: 'UT-1', status: 'en_route' },
+      error: null,
+    })
+
+    await transitionBooking({
+      bookingId: 'booking-1',
+      actorId: 'vendor-1',
+      expectedStatus: 'accepted',
+      status: 'en_route',
+      vendorId: 'vendor-1',
+    })
+
+    expect(mocks.rpc).toHaveBeenCalledWith('transition_booking_if_status', {
+      p_booking_id: 'booking-1',
+      p_actor_id: 'vendor-1',
+      p_expected_status: 'accepted',
+      p_next_status: 'en_route',
+      p_vendor_id: 'vendor-1',
+      p_vehicle_id: null,
+      p_driver_id: null,
+      p_cancellation_reason: null,
+    })
+    expect(mocks.notifyDispatchersOfOrderStatus).toHaveBeenCalledWith({
+      bookingId: 'booking-1',
+      reference: 'UT-1',
+      status: 'en_route',
+    })
   })
 })
