@@ -60,7 +60,7 @@ vi.mock('../services/trackingTokens.js', () => ({ getOrCreateTrackingToken: vi.f
 
 import { logger } from '../lib/logger.js'
 import adminRouter from './adminExtended.js'
-import customerRouter from './customerExtended.js'
+import customerRouter, { walletTopUpAmountInPaise } from './customerExtended.js'
 import paymentsRouter from './payments.js'
 import vendorRouter from './vendor.js'
 import vendorExtendedRouter from './vendorExtended.js'
@@ -126,6 +126,18 @@ function signedVerify(orderId: string, paymentId: string) {
 }
 
 const verifyPaymentRow = { id: 'row-1', booking_id: 'booking-1', amount_paise: 50000 }
+
+describe('wallet top-up amount security', () => {
+  it('converts valid rupee amounts exactly to paise', () => {
+    expect(walletTopUpAmountInPaise(500)).toBe(50000)
+    expect(walletTopUpAmountInPaise(500.25)).toBe(50025)
+  })
+
+  it('rejects sub-paise amounts and out-of-range values', () => {
+    expect(() => walletTopUpAmountInPaise(500.001)).toThrow('two decimal places')
+    expect(() => walletTopUpAmountInPaise(50001)).toThrow()
+  })
+})
 
 beforeEach(() => {
   state.results.clear()

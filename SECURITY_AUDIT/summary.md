@@ -10,12 +10,12 @@ Phase 0 (recon and threat model) is complete. No exploit or fix has been claimed
 |---|---:|
 | Critical | 1 |
 | High | 0 |
-| Medium | 3 |
+| Medium | 4 |
 | Low | 2 |
-| High | 2 |
+| High | 3 |
 | Info | 0 |
 | Open | 0 |
-| Fixed | 8 |
+| Fixed | 10 |
 
 ## Phase 1 notes
 
@@ -48,3 +48,10 @@ Phase 0 (recon and threat model) is complete. No exploit or fix has been claimed
 - No raw SQL string-building, `dangerouslySetInnerHTML`, XSS sink or URL-controlled SSRF fetch was found.
 - Upload paths remain traversal-resistant and private.
 - General and partner upload MIME/extension metadata is now allowlisted.
+
+## Phase 5 notes
+
+- Razorpay booking and checkout amounts are server-derived and compared with captured payment entities.
+- Webhook signatures use raw bodies and timing-safe comparison.
+- Wallet top-up verification now confirms the captured payment entity and exact amount.
+- Refund and top-up inputs reject sub-paise precision.

@@ -81,3 +81,23 @@ This file records confirmed and open findings. No production testing or exploita
 - **Impact:** Invalid metadata could confuse document review and storage validation.
 - **Exact fix:** Replace unrestricted document `type` strings with the upload MIME allowlist.
 - **Status:** Fixed in code.
+
+## FND-P5-001 - Wallet top-up verification did not confirm Razorpay payment state
+
+- **Severity:** High
+- **Affected files:** [`customerExtended.ts`](/D:/urban\ut_landing\backend\src\routes\customerExtended.ts:232)
+- **Exploit:** Submit a valid Razorpay order/payment signature and mark a matching pending wallet transaction complete without the server confirming the payment entity is captured, belongs to that order, or matches the transaction amount.
+- **Safe PoC:** Unit coverage rejects sub-paise top-up amounts. The route now fetches the payment entity from Razorpay and validates payment ID, order ID, amount and `captured` status before changing wallet status.
+- **Impact:** Wallet balance or payment status could be credited incorrectly for an uncaptured, mismatched or replayed payment.
+- **Exact fix:** Convert top-ups exactly to paise, fetch the Razorpay payment server-side, validate all identity/amount/status fields, and make the pending-to-completed update conditional.
+- **Status:** Fixed and covered by payment and pricing regression suites.
+
+## FND-P5-002 - Refund and top-up values accepted sub-paise precision
+
+- **Severity:** Medium
+- **Affected files:** [`paymentSecurity.ts`](/D:/urban\ut_landing\backend\src\services\paymentSecurity.ts:9)
+- **Exploit:** Submit a rupee amount with more than two decimal places and rely on rounding before creating or refunding a payment.
+- **Safe PoC:** `refundAmountInPaise(500.001, 185000)` and `walletTopUpAmountInPaise(500.001)` reject instead of rounding.
+- **Impact:** Currency values could be altered by rounding and produce provider/database mismatches.
+- **Exact fix:** Reject values that differ from an exact integer-paise conversion and use the exact paise value for Razorpay.
+- **Status:** Fixed and covered by `paymentSecurity.test.ts` and `payments.test.ts`.

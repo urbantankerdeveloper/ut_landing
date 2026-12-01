@@ -12,5 +12,6 @@ describe('payment security helpers', () => {
     expect(refundAmountInPaise(undefined, 185000)).toBe(185000)
     expect(refundAmountInPaise(500, 185000)).toBe(50000)
     expect(() => refundAmountInPaise(2000, 185000)).toThrow()
+    expect(() => refundAmountInPaise(500.001, 185000)).toThrow('two decimal places')
   })
 })
