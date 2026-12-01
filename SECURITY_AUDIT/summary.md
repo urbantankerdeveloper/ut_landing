@@ -12,9 +12,10 @@ Phase 0 (recon and threat model) is complete. No exploit or fix has been claimed
 | High | 0 |
 | Medium | 1 |
 | Low | 1 |
+| High | 2 |
 | Info | 0 |
 | Open | 0 |
-| Fixed | 2 |
+| Fixed | 4 |
 
 ## Phase 1 notes
 
@@ -28,3 +29,11 @@ Phase 0 (recon and threat model) is complete. No exploit or fix has been claimed
 1. Restrict the Google Maps key by Android package/SHA-1, iOS bundle ID and exact web HTTP referrers.
 2. Confirm the Razorpay live key secret and webhook secret exist only in backend environment variables.
 3. Rotate any provider credential if it was ever placed in a real committed `.env`, source file or build artifact.
+
+## Phase 2 notes
+
+- OTP challenges use HMAC-stored codes, SQL attempt counters, expiry checks and five-attempt limits.
+- Phone and email verification are now enforced for signup account completion.
+- Signup phone challenges are bound to the created account.
+- JWT local verification now requires issuer, audience and standard claims.
+- Refresh cookies are HttpOnly; mobile refresh tokens are returned only for the exact `mobile` platform header.

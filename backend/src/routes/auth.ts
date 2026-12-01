@@ -16,7 +16,7 @@ import { config } from '../config.js'
 import { logger } from '../lib/logger.js'
 import { isAllowedCorsOrigin } from '../lib/corsOrigins.js'
 import { limiterStore } from '../services/scaling.js'
-import { isPhoneVerificationRequired, logPhoneVerificationAudit } from '../services/phoneVerification.js'
+import { isPhoneVerificationRequired, isPhoneVerified, logPhoneVerificationAudit } from '../services/phoneVerification.js'
 import { invalidateAuthProfile } from '../services/authCache.js'
 
 const router = Router()
@@ -268,9 +268,14 @@ async function issueOtpChallenge(
 }
 
 // Signup never fails because phone delivery is unavailable; email verification can continue.
-async function sendPhoneOtpBestEffort(requestId: unknown, phone: string, template: OtpTemplate = 'user_registration_otp'): Promise<{ sent: boolean; challengeId: string | null; channel: PhoneOtpChannel | null }> {
+async function sendPhoneOtpBestEffort(
+  requestId: unknown,
+  phone: string,
+  template: OtpTemplate = 'user_registration_otp',
+  userId?: string,
+): Promise<{ sent: boolean; challengeId: string | null; channel: PhoneOtpChannel | null }> {
   const otp = config.USE_DEFAULT_VERIFICATION_CODE ? config.DEFAULT_VERIFICATION_CODE : crypto.randomInt(100000, 1000000).toString()
-  const { challenge, error } = await claimOtpChallenge(phone, template, otp)
+  const { challenge, error } = await claimOtpChallenge(phone, template, otp, { userId })
   if (error || !challenge) {
     logFailure('signup.phone_challenge_lookup_failed', requestId)
     return { sent: false, challengeId: null, channel: null }
@@ -1148,6 +1153,9 @@ router.post('/email/verify-otp', emailOtpVerifyLimit, async (request, response) 
       return response.status(500).json({ error: verificationFailedMessage })
     }
     let existing = profile as ProfileRow | null
+    if ((!existing || !isPhoneVerified(existing)) && (!phoneChallengeId || !phoneE164 || !phoneOtp)) {
+      return response.status(400).json({ error: 'Enter the verification code sent to this mobile number.' })
+    }
     if (existing && !(await adminAccessAllowed(response, existing))) return
     const pendingApproval = (existing?.role === 'admin' || existing?.role === 'vendor') && existing.approval_status === 'pending'
     const approvedAdminCanUseEmailCode = config.featureFlags.admin_approval_required_enabled
@@ -1157,7 +1165,7 @@ router.post('/email/verify-otp', emailOtpVerifyLimit, async (request, response) 
       return response.status(403).json({ error: 'This account cannot sign in here.' })
     }
     if (phoneChallengeId && phoneE164 && phoneOtp) {
-      if (!(await passesChallengeAttempt(response, phoneChallengeId, phoneE164, phoneOtp))) return
+      if (!(await passesChallengeAttempt(response, phoneChallengeId, phoneE164, phoneOtp, row.user_id))) return
       if (config.featureFlags.duplicate_phone_check_enabled) {
         const { data: owner, error: ownerError } = await findVerifiedPhoneOwner(phoneE164, row.user_id)
         if (ownerError) {
@@ -1166,7 +1174,7 @@ router.post('/email/verify-otp', emailOtpVerifyLimit, async (request, response) 
         }
         if (owner) return response.status(409).json({ error: duplicatePhoneMessage })
       }
-      if (!(await markChallengeVerified(response, phoneChallengeId))) return
+      if (!(await markChallengeVerified(response, phoneChallengeId, row.user_id))) return
       const verifiedAt = new Date().toISOString()
       const { error: phoneUpdateError } = await supabase
         .from('profiles')
@@ -1203,6 +1211,9 @@ router.post('/email/verify-otp', emailOtpVerifyLimit, async (request, response) 
   }
 
   if (!name) return response.status(400).json({ error: 'Enter your name to create a new customer account.' })
+  if (!phoneChallengeId || !phoneE164 || !phoneOtp) {
+    return response.status(400).json({ error: 'Enter the verification code sent to this mobile number.' })
+  }
   if (phoneChallengeId && phoneE164 && phoneOtp) {
     if (!(await passesChallengeAttempt(response, phoneChallengeId, phoneE164, phoneOtp))) return
     if (config.featureFlags.duplicate_phone_check_enabled) {
@@ -1476,7 +1487,7 @@ router.post('/signup', signupLimit, signupEmailLimit, async (request, response) 
     return response.status(code.status).json({ error: code.error })
   }
 
-  const phoneCode = await sendPhoneOtpBestEffort(response.locals.requestId, phone)
+  const phoneCode = await sendPhoneOtpBestEffort(response.locals.requestId, phone, 'user_registration_otp', userId)
 
   response.status(201).json({
     requiresEmailVerification: true,
