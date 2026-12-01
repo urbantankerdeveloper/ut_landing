@@ -61,3 +61,23 @@ This file records confirmed and open findings. No production testing or exploita
 - **Impact:** Cross-account notification-state tampering.
 - **Exact fix:** Add recipient ownership to the update predicate and reject missing owned rows.
 - **Status:** Fixed in code.
+
+## FND-P4-001 - Upload MIME and extension mismatches were not enforced
+
+- **Severity:** Medium
+- **Affected files:** [`uploads.ts`](/D:/urban\ut_landing\backend\src\routes\uploads.ts:15), [`uploads.auth.test.ts`](/D:/urban\ut_landing\backend\src\routes\uploads.auth.test.ts)
+- **Exploit:** Request a signed document upload with a permitted extension while declaring an incompatible MIME type, then store executable or misleading content under that path.
+- **Safe PoC:** Unit test rejects PDF-to-`.exe` and PNG-to-`.pdf` mismatches.
+- **Impact:** Users or administrators could be exposed to disguised or executable file content, and private document classification could be bypassed.
+- **Exact fix:** Add a server-side allowlist mapping MIME types to exact extensions and reject mismatches before creating a signed upload URL.
+- **Status:** Fixed and covered by `uploads.auth.test.ts`.
+
+## FND-P4-002 - Partner document metadata accepted arbitrary MIME labels
+
+- **Severity:** Low
+- **Affected files:** [`partner.ts`](/D:/urban\ut_landing\backend\src\routes\partner.ts:33)
+- **Exploit:** Submit a partner application with fabricated `type` values for uploaded document paths.
+- **Safe PoC:** Zod partner application schema now accepts only the same six server MIME types used for signed document uploads.
+- **Impact:** Invalid metadata could confuse document review and storage validation.
+- **Exact fix:** Replace unrestricted document `type` strings with the upload MIME allowlist.
+- **Status:** Fixed in code.

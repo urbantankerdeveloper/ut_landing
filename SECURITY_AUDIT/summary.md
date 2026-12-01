@@ -10,12 +10,12 @@ Phase 0 (recon and threat model) is complete. No exploit or fix has been claimed
 |---|---:|
 | Critical | 1 |
 | High | 0 |
-| Medium | 2 |
-| Low | 1 |
+| Medium | 3 |
+| Low | 2 |
 | High | 2 |
 | Info | 0 |
 | Open | 0 |
-| Fixed | 6 |
+| Fixed | 8 |
 
 ## Phase 1 notes
 
@@ -42,3 +42,9 @@ Phase 0 (recon and threat model) is complete. No exploit or fix has been claimed
 
 - Public admin signup now requires the server-only `ADMIN_REGISTRATION_KEY`.
 - Admin notification updates are scoped to the authenticated recipient.
+
+## Phase 4 notes
+
+- No raw SQL string-building, `dangerouslySetInnerHTML`, XSS sink or URL-controlled SSRF fetch was found.
+- Upload paths remain traversal-resistant and private.
+- General and partner upload MIME/extension metadata is now allowlisted.

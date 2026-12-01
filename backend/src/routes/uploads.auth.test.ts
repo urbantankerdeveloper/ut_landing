@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { uploadRelativePath } from './uploads.js'
+import { uploadRelativePath, uploadTypeMatchesPath } from './uploads.js'
 
 describe('uploadRelativePath', () => {
   it('rejects traversal and absolute paths instead of repairing them', () => {
@@ -14,5 +14,17 @@ describe('uploadRelativePath', () => {
   it('keeps ordinary document paths and replaces unsafe characters', () => {
     expect(uploadRelativePath('license/front.pdf')).toBe('license/front.pdf')
     expect(uploadRelativePath('my license (1).pdf')).toBe('my-license--1-.pdf')
+  })
+})
+
+describe('upload content-type consistency', () => {
+  it('accepts matching MIME and extension pairs', () => {
+    expect(uploadTypeMatchesPath('application/pdf', 'docs/license.pdf')).toBe(true)
+    expect(uploadTypeMatchesPath('image/jpeg', 'photos/selfie.jpg')).toBe(true)
+  })
+
+  it('rejects mismatched or executable extensions', () => {
+    expect(uploadTypeMatchesPath('application/pdf', 'docs/license.exe')).toBe(false)
+    expect(uploadTypeMatchesPath('image/png', 'docs/license.pdf')).toBe(false)
   })
 })
