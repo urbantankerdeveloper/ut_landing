@@ -1,12 +1,13 @@
 -- Urban Tanker canonical database install.
--- This script is destructive: it resets the public application schema.
--- Supabase auth.users is managed separately and is intentionally preserved.
+-- This script is destructive: it resets the public application schema and deletes all auth users.
+-- Storage objects are purged by npm run db:reset through the Supabase Storage API.
 -- This schema includes the multi-service booking and invoice-generation updates.
 -- Existing databases must not run this reset script; upgrade them with reviewed, environment-specific migrations.
 
 begin;
 
 drop schema if exists public cascade;
+delete from auth.users;
 create schema public;
 grant usage on schema public to anon, authenticated, service_role;
 grant all on schema public to service_role;

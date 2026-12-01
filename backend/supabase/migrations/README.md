@@ -13,10 +13,12 @@ taking and verifying a database backup. The command uses `SUPABASE_DB_URL`, reco
 `public.schema_migrations`, and serializes concurrent runs with a PostgreSQL
 advisory lock. It does not run automatically during server startup.
 
-`backend/supabase/001_initial.sql` remains a destructive, canonical
-fresh-install/reset script. Do not run it against a database containing data.
-The first migration must be reviewed against the live schema before use; this
-runner does not baseline or reconcile an existing database automatically.
+`backend/supabase/001_initial.sql` is a destructive canonical reset: it drops
+the public schema and deletes all Supabase auth users. Use `npm run db:reset`
+from `backend/` rather than executing the SQL directly; the guarded reset also
+empties every Supabase Storage bucket through the Storage API. Do not run it
+against a database or storage project containing data that must be kept. The
+migration runner does not apply or reconcile this reset script automatically.
 
 `002_transition_booking_expected_status.sql` adds atomic original-status
 preconditions for offline booking and multi-service fulfilment transitions.
