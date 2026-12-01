@@ -347,6 +347,17 @@ describe.each(['/refresh', '/mobile-refresh'])('%s admin access approval', (path
 describe('POST /signup', () => {
   const body = { email: 'new@example.com', password: 'longenough1', name: 'New User', phone: PHONE }
 
+  it('rejects public self-registration as admin', async () => {
+    config.ADMIN_REGISTRATION_KEY = 'known-admin-key'
+    const response = await request(buildApp()).post('/signup').send({
+      ...body,
+      role: 'admin',
+      adminKey: 'wrong-key',
+    })
+    expect(response.status).toBe(403)
+    expect(mocks.createUser).not.toHaveBeenCalled()
+  })
+
   it('creates an unconfirmed account and sends the email code, with the phone code skipped when SMS is off', async () => {
     const response = await request(buildApp()).post('/signup').send(body)
     expect(response.status).toBe(201)
@@ -354,6 +365,10 @@ describe('POST /signup', () => {
     expect(mocks.createUser).toHaveBeenCalledWith(expect.objectContaining({ email: 'new@example.com', email_confirm: false }))
     expect(mocks.sendTemplateEmail).toHaveBeenCalledWith('user_registration_otp', 'new@example.com', { otp: expect.any(String) })
     expect(mocks.sendTemplateWhatsApp).toHaveBeenCalledWith('user_registration_otp', expect.any(String), expect.any(Object))
+    expect(mocks.rpc).toHaveBeenCalledWith(
+      'claim_guest_otp_challenge',
+      expect.objectContaining({ p_user_id: 'user-1' }),
+    )
     expect(mocks.deleteUser).not.toHaveBeenCalled()
   })
 
@@ -418,12 +433,55 @@ describe('partner phone OTP', () => {
 })
 
 describe('POST /email/verify-otp signup phone verification', () => {
+  it('rejects signup completion that bypasses phone verification', async () => {
+    mocks.rpc.mockImplementation(async (procedure: string) => {
+      if (procedure === 'consume_email_otp_attempt') {
+        return { data: [{ otp_hash: hashOtp('123456'), purpose: 'signup', user_id: 'user-1' }], error: null }
+      }
+      return { data: null, error: null }
+    })
+    mocks.respond.mockImplementation((table, ops) => {
+      const last = ops[ops.length - 1]?.name
+      const hasEq = (column: string, value: string) => ops.some(
+        (op) => op.name === 'eq' && op.args[0] === column && op.args[1] === value,
+      )
+      if (table === 'profiles' && last === 'maybeSingle' && hasEq('id', 'user-1')) {
+        return {
+          data: {
+            id: 'user-1',
+            role: 'customer',
+            phone_e164: null,
+            phone_verified: false,
+            phone_verified_at: null,
+          },
+          error: null,
+        }
+      }
+      if (table === 'email_otp_challenges' && last === 'maybeSingle') {
+        return { data: { id: EMAIL_CHALLENGE }, error: null }
+      }
+      return { data: null, error: null }
+    })
+
+    const response = await request(buildApp()).post('/email/verify-otp').send({
+      challengeId: EMAIL_CHALLENGE,
+      email: 'new@example.com',
+      otp: '123456',
+      name: 'New User',
+    })
+
+    expect(response.status).toBe(400)
+    expect(response.body.error).toBe('Enter the verification code sent to this mobile number.')
+    expect(mocks.updateUserById).not.toHaveBeenCalled()
+    expect(mocks.signInWithPassword).not.toHaveBeenCalled()
+  })
+
     it('rejects a duplicate phone before creating an email-OTP signup account', async () => {
       mocks.rpc.mockImplementation(async (procedure: string) => {
         if (procedure === 'consume_email_otp_attempt') {
           return { data: [{ otp_hash: hashOtp('123456'), purpose: 'signup', user_id: null }], error: null }
         }
-        if (procedure === 'consume_guest_otp_attempt') {
+        if (procedure === 'consume_guest_otp_attempt' || procedure === 'consume_user_phone_otp_attempt') {
           return { data: [{ otp_hash: hashOtp('654321') }], error: null }
         }
         return { data: null, error: null }
@@ -466,7 +524,7 @@ describe('POST /email/verify-otp signup phone verification', () => {
         if (procedure === 'consume_email_otp_attempt') {
           return { data: [{ otp_hash: hashOtp('123456'), purpose: 'signup', user_id: 'user-1' }], error: null }
         }
-        if (procedure === 'consume_guest_otp_attempt') {
+        if (procedure === 'consume_guest_otp_attempt' || procedure === 'consume_user_phone_otp_attempt') {
           return { data: [{ otp_hash: hashOtp('654321') }], error: null }
         }
         return { data: null, error: null }
@@ -513,7 +571,7 @@ describe('POST /email/verify-otp signup phone verification', () => {
       expect(response.body.error).toBe('This mobile number is already registered. Try signing in instead.')
       expect(mocks.createUser).not.toHaveBeenCalled()
       expect(mocks.rpc).toHaveBeenCalledWith(
-        'consume_guest_otp_attempt',
+        'consume_user_phone_otp_attempt',
         expect.objectContaining({ p_phone: '+919876543210', p_challenge_id: CHALLENGE }),
       )
     })
@@ -523,7 +581,7 @@ describe('POST /email/verify-otp signup phone verification', () => {
         if (procedure === 'consume_email_otp_attempt') {
           return { data: [{ otp_hash: hashOtp('123456'), purpose: 'signup', user_id: 'user-1' }], error: null }
         }
-        if (procedure === 'consume_guest_otp_attempt') {
+        if (procedure === 'consume_guest_otp_attempt' || procedure === 'consume_user_phone_otp_attempt') {
           return { data: [{ otp_hash: hashOtp('654321') }], error: null }
         }
         return { data: null, error: null }

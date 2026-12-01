@@ -66,9 +66,17 @@ const corsOptions = {
 }
 app.set('trust proxy', 1)
 app.use(helmet({
+  hsts: config.NODE_ENV === 'production'
+    ? { maxAge: 31_536_000, includeSubDomains: true, preload: true }
+    : false,
+  referrerPolicy: { policy: 'no-referrer' },
+  crossOriginResourcePolicy: { policy: 'same-origin' },
+  crossOriginOpenerPolicy: { policy: 'same-origin' },
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
+      baseUri: ["'self'"],
+      formAction: ["'self'"],
       scriptSrc: ["'self'", 'https://checkout.razorpay.com'],
       styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
       fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
@@ -79,7 +87,7 @@ app.use(helmet({
       frameAncestors: ["'none'"],
     },
   },
-})); app.use(cors(corsOptions)); app.use(compression()); app.use(rateLimit({ windowMs: 60_000, limit: 120, store: rateLimitStoreFor(redis), passOnStoreError: true, skip: (request) => request.path === '/health' || request.path === '/health/ready' || (request.method === 'GET' && !request.path.startsWith('/api/') && !request.path.startsWith('/socket.io')) })); app.use(express.json({ limit: '2mb', verify: (request, _response, buffer) => { if ((request as typeof request & { originalUrl?: string }).originalUrl === '/api/payment/razorpay/webhook') (request as typeof request & { rawBody?: Buffer }).rawBody = Buffer.from(buffer) } }))
+})); app.use((_request, response, next) => { response.setHeader('Permissions-Policy', 'camera=(self), geolocation=(self), microphone=(), payment=(self)'); next() }); app.use(cors(corsOptions)); app.use(compression()); app.use(rateLimit({ windowMs: 60_000, limit: 120, store: rateLimitStoreFor(redis), passOnStoreError: true, skip: (request) => request.path === '/health' || request.path === '/health/ready' || (request.method === 'GET' && !request.path.startsWith('/api/') && !request.path.startsWith('/socket.io')) })); app.use(express.json({ limit: '2mb', verify: (request, _response, buffer) => { if ((request as typeof request & { originalUrl?: string }).originalUrl === '/api/payment/razorpay/webhook') (request as typeof request & { rawBody?: Buffer }).rawBody = Buffer.from(buffer) } }))
 app.use(requestObservability(config.SLOW_REQUEST_MS))
 app.use(createHealthRouter({ redisConfigured: Boolean(config.REDIS_URL) }))
 app.use('/api/config', configRoutes); app.use('/api/auth', authRoutes); app.use('/api/devices', deviceRoutes); app.use('/api/dispatcher', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), dispatcherNotificationRoutes); app.use('/api/public', publicTrackingRoutes); app.use('/api/service-enquiries', serviceEnquiryRoutes); app.use('/api/customer', customerRoutes); app.use('/api/customer', customerExtendedRoutes); app.use('/api/customer', multiServiceCustomerRoutes); app.use('/api/vendor', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), vendorRoutes); app.use('/api/vendor', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), vendorExtendedRoutes); app.use('/api/vendor', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), multiServiceVendorRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminExtendedRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), multiServiceAdminRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminSmsTemplateRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminWhatsAppTemplateRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminEmailTemplateRoutes); app.use('/api/admin-access', adminAccessRoutes); app.use('/api/payment', paymentRoutes); app.use('/api/uploads', uploadRoutes); app.use('/api/support', supportRoutes); app.use('/api/analytics', analyticsRoutes); app.use('/api/partner', partnerRoutes); app.use(errorHandler)

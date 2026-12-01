@@ -49,6 +49,13 @@ const driverVisibleStatuses = ['vendor_assigned', 'accepted', 'en_route', 'arriv
 // After arrival the location is rounded to about 110 m.
 const coarseLocationStatuses = ['arrived', 'delivered']
 
+export function isPublicTrackingAvailable(status: string, expiresAt: string | null | undefined, now = Date.now()) {
+  if (status === 'delivered' || status === 'cancelled') return false
+  if (!expiresAt) return false
+  const expires = Date.parse(expiresAt)
+  return Number.isFinite(expires) && expires > now
+}
+
 export function publicDriverName(status: string, name: string | null | undefined) {
   if (!driverVisibleStatuses.includes(status)) return null
   return name?.trim().split(/\s+/)[0] || null
@@ -70,6 +77,17 @@ function createTrackingAccessToken(bookingId: string) {
   return { accessToken: `${payload}.${signature}`, expiresAt: new Date(expiresAt * 1000).toISOString() }
 }
 
+<<<<<<< HEAD
+  const { data: booking, error: bookingError } = await supabase
+    .from('bookings')
+    .select('id,reference,status,scheduled_for,vehicle_id,driver_id,tracking_token_expires_at')
+    .or(`tracking_token_hash.eq.${hashTrackingToken(token)},tracking_token_v2_hash.eq.${hashTrackingToken(token)}`)
+    .maybeSingle()
+  if (bookingError) return response.status(500).json({ error: bookingError.message })
+  if (!booking || !isPublicTrackingAvailable(booking.status, booking.tracking_token_expires_at)) {
+    return response.status(404).json({ error: 'Tracking link not found or expired' })
+  }
+=======
 function trackingBookingIdFromToken(token: string) {
   const [payload, signature, extra] = token.split('.')
   if (!payload || !signature || extra !== undefined) return null
@@ -87,6 +105,7 @@ function trackingBookingIdFromToken(token: string) {
   if (!Number.isInteger(expiresAt) || expiresAt <= Date.now() / 1000) return null
   return bookingId
 }
+>>>>>>> main
 
 async function loadPublicTracking(booking: {
   id: string

@@ -10,12 +10,25 @@ const legacyRouterAuth = (request: express.Request, response: express.Response, 
 router.use(legacyRouterAuth)
 const documentBucket = 'urban-tanker-documents'
 const maxUploadBytes = 10 * 1024 * 1024
+const uploadExtensionsByContentType: Record<string, readonly string[]> = {
+  'application/pdf': ['pdf'],
+  'image/jpeg': ['jpg', 'jpeg'],
+  'image/png': ['png'],
+  'image/webp': ['webp'],
+  'application/msword': ['doc'],
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['docx'],
+}
 
 // Paths are rejected, not repaired, when they try to climb or start at the root. Other unsafe characters become '-'.
 export function uploadRelativePath(value: string): string | null {
   const normalized = value.replace(/\\/g, '/')
   if (!normalized || normalized.startsWith('/') || normalized.includes('..') || normalized.includes('//')) return null
   return normalized.replace(/[^a-zA-Z0-9._/-]/g, '-')
+}
+
+export function uploadTypeMatchesPath(contentType: string, path: string): boolean {
+  const extension = path.toLowerCase().split('.').pop()
+  return Boolean(extension && uploadExtensionsByContentType[contentType]?.includes(extension))
 }
 
 router.post('/signed-url', async (request, response) => {
@@ -31,6 +44,9 @@ router.post('/signed-url', async (request, response) => {
   const extension = relativePath?.toLowerCase().split('.').pop()
   if (!relativePath || !extension || !['pdf', 'jpg', 'jpeg', 'png', 'webp', 'doc', 'docx'].includes(extension)) {
     return response.status(400).json({ error: 'Invalid upload path or file extension.' })
+  }
+  if (!uploadTypeMatchesPath(parsed.data.contentType, relativePath)) {
+    return response.status(400).json({ error: 'The file type does not match its extension.' })
   }
 
   const safePath = `${request.authUser!.id}/${relativePath}`

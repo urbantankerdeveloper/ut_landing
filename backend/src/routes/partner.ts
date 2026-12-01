@@ -46,14 +46,14 @@ const applicationSchema = z.object({
   availability: z.string().trim().min(2).max(80),
   notes: z.string().trim().max(2000).optional(),
   documentNames: z.array(z.string().trim().min(1).max(180)).max(10).default([]),
-  documents: z.array(z.object({ path: partnerDocumentPath, type: z.string().trim().min(1).max(100) })).max(10).optional(),
+  documents: z.array(z.object({ path: partnerDocumentPath, type: partnerDocumentContentType })).max(10).optional(),
   vehicles: z.array(z.object({
     registrationNumber: z.string().trim().min(3).max(40),
     vehicleType: z.string().trim().min(2).max(60),
     serviceCategory: allowedServices,
     capacity: z.string().trim().min(2).max(40),
     availability: z.string().trim().min(2).max(80),
-    documents: z.array(z.object({ path: partnerDocumentPath, type: z.string().trim().min(1).max(100) })).max(10).default([]),
+    documents: z.array(z.object({ path: partnerDocumentPath, type: partnerDocumentContentType })).max(10).default([]),
   })).min(1).max(250).optional(),
 }).superRefine((value, context) => {
   if (!value.vehicles) return

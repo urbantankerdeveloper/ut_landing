@@ -10,6 +10,7 @@ export function refundAmountInPaise(requestedAmount: number | undefined, capture
   if (!Number.isInteger(capturedAmount) || capturedAmount <= 0) throw new Error('Payment amount is invalid')
   if (requestedAmount === undefined) return capturedAmount
   const amount = Math.round(requestedAmount * 100)
-  if (!Number.isInteger(amount) || amount <= 0 || amount > capturedAmount) throw new Error('Refund amount exceeds the captured payment')
+  if (!Number.isSafeInteger(amount) || amount <= 0 || amount > capturedAmount) throw new Error('Refund amount exceeds the captured payment')
+  if (Math.abs(requestedAmount * 100 - amount) > 1e-6) throw new Error('Enter an amount with at most two decimal places.')
   return amount
 }

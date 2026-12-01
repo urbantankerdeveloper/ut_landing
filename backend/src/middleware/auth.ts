@@ -12,7 +12,11 @@ export async function resolveAuthenticatedUser(token: string): Promise<{ user: U
   if (config.featureFlags.AUTH_LOCAL_JWT_VERIFY) {
     try {
       if (!supabaseJwks) supabaseJwks = createRemoteJWKSet(new URL(`${config.SUPABASE_URL}/auth/v1/.well-known/jwks.json`))
-      const { payload } = await jwtVerify(token, supabaseJwks, { requiredClaims: ['sub'] })
+      const { payload } = await jwtVerify(token, supabaseJwks, {
+        issuer: `${config.SUPABASE_URL.replace(/\/+$/, '')}/auth/v1`,
+        audience: 'authenticated',
+        requiredClaims: ['sub', 'exp', 'aud', 'iss'],
+      })
       const sub = typeof payload.sub === 'string' ? payload.sub : null
       if (!sub) throw new Error('JWT is missing sub')
       return {

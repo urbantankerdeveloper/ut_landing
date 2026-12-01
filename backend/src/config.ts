@@ -93,6 +93,7 @@ const schema = z.object({
   RAZORPAY_KEY_ID: optionalSecret,
   RAZORPAY_KEY_SECRET: optionalSecret,
   RAZORPAY_WEBHOOK_SECRET: optionalSecret,
+  ADMIN_REGISTRATION_KEY: optionalSecret,
   VAPID_PUBLIC_KEY: optionalSecret,
   VAPID_PRIVATE_KEY: optionalSecret,
   ONESIGNAL_APP_ID: optionalSecret,

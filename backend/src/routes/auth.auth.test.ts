@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { escapeIlike, hasRecoveryClaim, passwordWithinBcryptLimit, refreshTokenForClient } from './auth.js'
+import { adminRegistrationKeyMatches, escapeIlike, hasRecoveryClaim, passwordWithinBcryptLimit, refreshTokenForClient } from './auth.js'
+import { config } from '../config.js'
 
 function jwtWith(payload: unknown) {
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url')
@@ -41,5 +42,14 @@ describe('hasRecoveryClaim', () => {
     expect(hasRecoveryClaim(jwtWith({ sub: 'user' }))).toBe(false)
     expect(hasRecoveryClaim('not-a-jwt')).toBe(false)
     expect(hasRecoveryClaim(`h.${Buffer.from('not json').toString('base64url')}.s`)).toBe(false)
+  })
+})
+
+describe('admin registration key', () => {
+  it('requires an exact configured key and rejects missing or wrong values', () => {
+    config.ADMIN_REGISTRATION_KEY = 'admin-registration-test-key'
+    expect(adminRegistrationKeyMatches('admin-registration-test-key')).toBe(true)
+    expect(adminRegistrationKeyMatches('wrong-key')).toBe(false)
+    expect(adminRegistrationKeyMatches(undefined)).toBe(false)
   })
 })
