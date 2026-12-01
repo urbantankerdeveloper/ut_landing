@@ -10,6 +10,13 @@ const driverVisibleStatuses = ['vendor_assigned', 'accepted', 'en_route', 'arriv
 // After arrival the location is rounded to about 110 m.
 const coarseLocationStatuses = ['arrived', 'delivered']
 
+export function isPublicTrackingAvailable(status: string, expiresAt: string | null | undefined, now = Date.now()) {
+  if (status === 'delivered' || status === 'cancelled') return false
+  if (!expiresAt) return false
+  const expires = Date.parse(expiresAt)
+  return Number.isFinite(expires) && expires > now
+}
+
 export function publicDriverName(status: string, name: string | null | undefined) {
   if (!driverVisibleStatuses.includes(status)) return null
   return name?.trim().split(/\s+/)[0] || null
@@ -34,7 +41,7 @@ router.get('/tracking/:token', async (request, response) => {
     .or(`tracking_token_hash.eq.${hashTrackingToken(token)},tracking_token_v2_hash.eq.${hashTrackingToken(token)}`)
     .maybeSingle()
   if (bookingError) return response.status(500).json({ error: bookingError.message })
-  if (!booking || !booking.tracking_token_expires_at || new Date(booking.tracking_token_expires_at).getTime() <= Date.now()) {
+  if (!booking || !isPublicTrackingAvailable(booking.status, booking.tracking_token_expires_at)) {
     return response.status(404).json({ error: 'Tracking link not found or expired' })
   }
 
