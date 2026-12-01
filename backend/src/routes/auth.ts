@@ -3,7 +3,7 @@ import crypto from 'node:crypto'
 import { z } from 'zod'
 import rateLimit from 'express-rate-limit'
 import { authSupabase, supabase } from '../supabase.js'
-import { requireAuth } from '../middleware/auth.js'
+import { requireAuth, resolveAuthenticatedUser } from '../middleware/auth.js'
 import { toE164IndianMobile } from '../lib/phone.js'
 import { clientPlatformFromHeader, credentialsSchema, themeModeSchema } from '../lib/schemas.js'
 import { decodeSelfieJpeg, selfieBucket, selfieObjectPath } from '../services/selfie.js'
@@ -19,6 +19,12 @@ import { isAllowedCorsOrigin } from '../lib/corsOrigins.js'
 import { limiterStore } from '../services/scaling.js'
 import { isPhoneVerificationRequired, isPhoneVerified, logPhoneVerificationAudit } from '../services/phoneVerification.js'
 import { invalidateAuthProfile } from '../services/authCache.js'
+import {
+  isRoleFeatureToken,
+  resolveRoleFeatureAccessToken,
+  revokeRoleFeatureSessionsForUser,
+} from '../services/roleSwitchSessions.js'
+import { disconnectUserSockets } from '../services/realtime.js'
 
 const router = Router()
 const minute = 60 * 1000
@@ -122,6 +128,15 @@ function refreshTokenFromRequest(request: Request) {
 }
 function bearerToken(request: Request) {
   return request.headers.authorization?.match(/^Bearer\s+(.+)$/i)?.[1]
+}
+function rejectRoleFeatureTokenRefresh(request: Request, response: Response) {
+  const token = bearerToken(request)
+  if (!token || !isRoleFeatureToken(token)) return false
+  response.status(403).json({
+    code: 'ROLE_FEATURE_TOKEN_NOT_REFRESHABLE',
+    error: 'Role-view sessions cannot be refreshed. Sign in again.',
+  })
+  return true
 }
 function logFailure(event: string, requestId: unknown, detail?: string) {
   logger.error(event, { requestId, error: detail })
@@ -1570,13 +1585,28 @@ router.post('/password-update', passwordUpdateLimit, async (request, response) =
     logFailure('auth.password_update_failed', response.locals.requestId, updateError.message)
     return response.status(500).json({ error: 'The password could not be updated. Please try again.' })
   }
-  const { error: signOutError } = await authSupabase.auth.admin.signOut(parsed.data.accessToken, 'others')
-  if (signOutError) logFailure('auth.password_update_signout_failed', response.locals.requestId, signOutError.message)
+  try {
+    await revokeRoleFeatureSessionsForUser(data.user.id)
+    disconnectUserSockets(data.user.id)
+  } catch (revokeError) {
+    logger.error('auth.password_update_role_session_revoke_failed', {
+      requestId: response.locals.requestId,
+      userId: data.user.id,
+      error: revokeError instanceof Error ? revokeError.message : String(revokeError),
+    })
+    return response.status(503).json({ error: 'The password was updated, but sessions could not be revoked. Contact support before signing in again.' })
+  }
+  const { error: signOutError } = await authSupabase.auth.admin.signOut(parsed.data.accessToken, 'global')
+  if (signOutError) {
+    logFailure('auth.password_update_signout_failed', response.locals.requestId, signOutError.message)
+    return response.status(503).json({ error: 'The password was updated, but other sessions could not be revoked. Contact support.' })
+  }
   return response.json({ updated: true })
 })
 
 router.post('/refresh', async (request, response) => {
   if (!originAllowed(request)) return response.status(403).json({ error: 'Request origin is not allowed.' })
+  if (rejectRoleFeatureTokenRefresh(request, response)) return
   const refreshToken = refreshTokenFromRequest(request)
   if (!refreshToken) return response.status(401).json({ error: 'Refresh token required' })
   const { data, error } = await authSupabase.auth.refreshSession({ refresh_token: refreshToken })
@@ -1595,6 +1625,7 @@ router.post('/refresh', async (request, response) => {
 })
 
 router.post('/mobile-refresh', async (request, response) => {
+  if (rejectRoleFeatureTokenRefresh(request, response)) return
   const parsed = z.object({ refreshToken: z.string().min(20).max(4096) }).safeParse(request.body)
   if (!parsed.success) return response.status(400).json({ error: 'Refresh token required' })
   const { data, error } = await authSupabase.auth.refreshSession({ refresh_token: parsed.data.refreshToken })
@@ -1660,6 +1691,17 @@ router.put('/mpin', requireAuth, async (request, response) => {
     logFailure('auth.mpin_save_failed', response.locals.requestId, error.message)
     return response.status(500).json({ error: 'MPIN could not be saved.' })
   }
+  try {
+    await revokeRoleFeatureSessionsForUser(userId)
+    disconnectUserSockets(userId)
+  } catch (revokeError) {
+    logger.error('auth.mpin_save_role_session_revoke_failed', {
+      requestId: response.locals.requestId,
+      userId,
+      error: revokeError instanceof Error ? revokeError.message : String(revokeError),
+    })
+    return response.status(503).json({ error: 'MPIN was saved, but sessions could not be revoked. Contact support before continuing.' })
+  }
   return response.status(204).send()
 })
 
@@ -1671,6 +1713,17 @@ router.delete('/mpin', requireAuth, async (request, response) => {
     logFailure('auth.mpin_delete_failed', response.locals.requestId, error.message)
     return response.status(500).json({ error: 'MPIN could not be removed.' })
   }
+  try {
+    await revokeRoleFeatureSessionsForUser(request.authUser!.id)
+    disconnectUserSockets(request.authUser!.id)
+  } catch (revokeError) {
+    logger.error('auth.mpin_delete_role_session_revoke_failed', {
+      requestId: response.locals.requestId,
+      userId: request.authUser!.id,
+      error: revokeError instanceof Error ? revokeError.message : String(revokeError),
+    })
+    return response.status(503).json({ error: 'MPIN was removed, but sessions could not be revoked. Contact support before continuing.' })
+  }
   return response.status(204).send()
 })
 
@@ -1678,14 +1731,45 @@ router.delete('/mpin', requireAuth, async (request, response) => {
 router.post('/logout', async (request, response) => {
   if (!originAllowed(request)) return response.status(403).json({ error: 'Request origin is not allowed.' })
   let accessToken = bearerToken(request)
+  let roleFeatureToken = false
+  let userId: string | undefined
+  if (accessToken && isRoleFeatureToken(accessToken)) {
+    roleFeatureToken = true
+    try {
+      userId = (await resolveRoleFeatureAccessToken(accessToken))?.adminId
+    } catch (error) {
+      logger.error('auth.logout_role_feature_session_lookup_failed', {
+        requestId: response.locals.requestId,
+        error: error instanceof Error ? error.message : String(error),
+      })
+      return response.status(503).json({ error: 'Sign-out could not be completed. Please try again.' })
+    }
+    accessToken = undefined
+  } else if (accessToken) {
+    userId = (await resolveAuthenticatedUser(accessToken)).user?.id
+  }
   if (!accessToken) {
     const refreshToken = refreshTokenFromRequest(request)
     if (refreshToken) {
       const { data } = await authSupabase.auth.refreshSession({ refresh_token: refreshToken })
       accessToken = data.session?.access_token
+      userId = userId ?? data.user?.id
     }
   }
-  if (accessToken) {
+  if (userId) {
+    try {
+      await revokeRoleFeatureSessionsForUser(userId)
+      disconnectUserSockets(userId)
+    } catch (revokeError) {
+      logger.error('auth.logout_role_feature_revoke_failed', {
+        requestId: response.locals.requestId,
+        userId,
+        error: revokeError instanceof Error ? revokeError.message : String(revokeError),
+      })
+      return response.status(503).json({ error: 'Sign-out could not be completed. Please try again.' })
+    }
+  }
+  if (accessToken && !roleFeatureToken) {
     const { error } = await authSupabase.auth.admin.signOut(accessToken, 'global').catch((signOutError: unknown) => ({ error: { message: signOutError instanceof Error ? signOutError.message : 'unknown' } }))
     if (error) {
       logFailure('auth.logout_failed', response.locals.requestId, error.message)

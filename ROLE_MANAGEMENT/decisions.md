@@ -27,20 +27,21 @@
 
 1. Both flags default to `false`. The backend flag is authoritative, and
    neither web nor Flutter build-time configuration can override it.
-2. View-as must use a dedicated, clearly labelled demo/sandbox profile. No
-   suitable sandbox role profiles or isolation boundary were found in the
-   repository, so the feature must remain disabled until that environment is
-   provisioned. Do not impersonate a real customer/vendor account.
+2. View-as is a clearly labelled, read-only view under the admin's real
+   identity until isolated sandbox records are available. It must not impersonate
+   a real customer/vendor account, return another user's data, or mutate any
+   record. This deliberately stricter policy may be relaxed only after a
+   separately reviewed sandbox design.
 3. Admin approvals remain mandatory for profiles created by role promotion.
    No role transition may auto-approve a new vendor, dispatcher, or admin.
 4. Access and refresh sessions must be invalidated for all clients on a role
    change. A short-lived switch token cannot use refresh endpoints or elevate
    from its signed claims alone; it must be backed by server-side revocable
    switch state.
-5. A role-change audit should use a dedicated append-only role-management
-   audit record with actor, target, roles, switch ID, reason, client, time, IP,
-   device, outcome, and failed/denied result. Existing generic `audit_logs`
-   does not itself enforce the requested role-change history semantics.
+5. One dedicated append-only role-management audit table records switch and
+   role-change actions with actor, target, roles, switch ID, reason, client,
+   time, IP, device, outcome, and failed/denied result. Existing generic
+   `audit_logs` does not enforce these semantics.
 6. If the feature flag is disabled, expose no UI and return `FEATURE_DISABLED`
    with 404 from any implemented feature route. Unknown paths remain ordinary
    404s; clients must fail closed if config cannot be loaded.
@@ -49,12 +50,12 @@
 
 | From | To | Required profile action | Approval | Preserved data |
 | --- | --- | --- | --- | --- |
-| Any non-vendor | vendor | Create vendor record; do not overwrite existing customer identity | `pending` | Customer identity/contact, history, orders, invoices, payments |
-| Any non-dispatcher | dispatcher | Create driver/dispatcher record and assignments only through the existing approval workflow | `pending` | Customer identity/contact, history, orders, invoices, payments |
-| Any non-admin | admin | Create admin profile/record | `pending`; another approved admin must approve | Customer identity/contact, history, orders, invoices, payments |
-| vendor | customer | Deactivate vendor profile, vehicles, and driver assignments; never delete | Not applicable | All history, orders, invoices, payments, customer data |
-| dispatcher | customer | Deactivate dispatcher/driver profile and assignments; never delete | Not applicable | All history, orders, invoices, payments, customer data |
-| admin | customer | Deactivate admin access/profile; block demotion of the last active approved admin | Not applicable | All history, invoices, payments, customer data |
+| Any non-vendor | vendor | Create or reset a pending vendor record; do not overwrite customer identity | `pending` | Customer identity/contact, history, orders, invoices, payments |
+| Any non-dispatcher | dispatcher | Set profile role pending; approval uses Admin Accounts. Do not implicitly create driver records or assignments. | `pending` | Customer identity/contact, history, orders, invoices, payments |
+| Any non-admin | admin | Set profile role to admin pending | `pending`; another approved admin must approve | Customer identity/contact, history, orders, invoices, payments |
+| vendor | customer | Deactivate linked vendor, vehicle, and driver records; never delete | Not applicable | All history, orders, invoices, payments, customer data |
+| dispatcher | customer | Set profile role to customer; deactivate any linked legacy vendor, vehicle, or driver records; never delete | Not applicable | All history, orders, invoices, payments, customer data |
+| admin | customer | Deactivate admin access by changing the profile role; block demotion of the last active approved admin | Not applicable | All history, invoices, payments, customer data |
 | Other role pair | Any allowed role | Apply target profile rule above; preserve historical records | Target approval as above | Customer data and all historical records |
 
 Every transition must block on active/open work or unsettled payments, except
@@ -68,15 +69,55 @@ verification, account deletion, and approval/rejection of vendors, drivers, or
 admins. Backend authorization—not navigation hiding—must enforce this list.
 
 Token lifetimes: switch access token maximum 30 minutes, never refreshed;
-normal admin token lifecycle remains the existing auth provider's lifecycle.
-Undo window: 24 hours, with safeguards and a new audit entry on undo.
+restored admin access tokens are database-checked, short-lived, and not
+refreshable. Re-auth proofs are purpose/client/admin-bound, single-use, and
+expire after five minutes. Password and server-stored MPIN verification are
+supported; OTP proof issuance is withheld until a verified current-admin OTP
+flow can be bound to the exact purpose. Local biometric unlock alone is not
+server-verifiable. Undo window: 24 hours, with safeguards and a new audit
+entry on undo.
 
-## Not yet implemented
+## Database-backed transition safeguards
 
-The flag plumbing is implemented, but not the role-switch token issuer/revoker,
-recent-reauth assertion, transaction RPC, user/role endpoints, role audit
-storage, socket revocation, or either client workflow. Enabling either flag
-would expose a UI/config value without a complete feature and is not supported.
-Keep both off. Before enabling, first design and test a server-verifiable
-reauth proof and a database transaction/locking path against the deployed
-Supabase schema.
+- Role changes and undo run through one Postgres RPC transaction using
+  `SELECT ... FOR UPDATE`, an expected role version, and a final active-admin
+  count check while the profile row is locked.
+- Active legacy bookings, normalized orders/fulfilments, unsettled payments,
+  and payment checkouts awaiting confirmation block every role transition
+  until an authorized reassignment/settlement flow completes.
+- New vendor, dispatcher, and admin roles remain pending. A target profile
+  must pass the established approval checks before it receives any role access.
+- Dispatcher promotion remains pending through the Admin Accounts approval
+  path; it does not create an active dispatcher or vendor/driver data
+  implicitly.
+- Existing vendor, driver, and vehicle records are deactivated in place; they
+  are never deleted. Historical booking/fulfilment assignments remain intact.
+  Active work must be reassigned before a role change. Customer identity and
+  all historical orders/payments remain preserved.
+- A role transition preserves the account's existing active/suspended state;
+  changing a role cannot reactivate a suspended account.
+- Password and MPIN changes invalidate switch sessions. Role changes increment
+  a database-backed session version and revoke Supabase refresh sessions;
+  middleware still checks the current profile on every request.
+- `ROLE_FEATURE_TOKEN_SECRET` is a dedicated 32+ character server secret and
+  must be provisioned before either feature flag can be enabled.
+- The atomic role transition and refresh-session deletion use a Postgres
+  `SECURITY DEFINER` RPC with row/advisory locks. This code is isolated behind
+  Supabase RPC calls; a future MySQL port needs an equivalent transaction and
+  session-revocation implementation.
+
+## Implementation status
+
+The backend implementation is present in the working tree, and targeted
+backend lint/tests currently pass. The migration has not been applied to any
+database, and no PostgreSQL integration test has run. The web and Flutter
+client workflows have not started. Keep both flags off until backend migration
+validation, both client implementations, and the full test/review phases are
+complete.
+
+The mutation RPC uses PostgreSQL-specific PL/pgSQL, advisory locks, JSONB
+snapshots, and Supabase's `auth.sessions` table to satisfy the atomicity and
+revocation requirements in the current Supabase deployment. A future MySQL
+migration must reimplement these operations behind the same service contract;
+this SQL is not portable as-is. Do not apply it to production without a
+reviewed backup, staging verification, and explicit operational approval.

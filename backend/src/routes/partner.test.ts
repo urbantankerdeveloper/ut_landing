@@ -107,6 +107,19 @@ beforeEach(() => {
     }
     if (table === 'profiles') {
       const selected = ops.find((operation) => operation.name === 'select')?.args[0]
+      if (selected === 'id,role,full_name,phone_e164,is_active,approval_status,admin_approval_status,role_version,role_session_version,auth_tokens_revoked_before') {
+        return {
+          data: {
+            id: mocks.authUser?.id,
+            role: 'customer',
+            full_name: 'Partner Applicant',
+            is_active: true,
+            approval_status: 'approved',
+            role_session_version: 1,
+          },
+          error: null,
+        }
+      }
       return selected === 'phone_verified,phone_verified_at'
         ? { data: mocks.phoneProfile, error: null }
         : { data: mocks.admins, error: null }

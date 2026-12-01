@@ -123,6 +123,22 @@ describe('production configuration guards', () => {
     await expect(import('./config.js')).rejects.toThrow('NODE_ENV must be set to development, test, or production')
   })
 
+  it('requires an independent signing secret before enabling admin role features', async () => {
+    process.env = {
+      ...original,
+      ...base,
+      NODE_ENV: 'test',
+      FEATURE_FLAGS_JSON: '{"adminRoleSwitcher":true}',
+      ROLE_FEATURE_TOKEN_SECRET: '',
+    }
+    await expect(import('./config.js')).rejects.toThrow('ROLE_FEATURE_TOKEN_SECRET (32+ characters) is required')
+
+    vi.resetModules()
+    process.env.ROLE_FEATURE_TOKEN_SECRET = 'r'.repeat(32)
+    const { config } = await import('./config.js')
+    expect(config.ROLE_FEATURE_TOKEN_SECRET).toBe('r'.repeat(32))
+  })
+
   it('requires a TLS Redis URL in production', async () => {
     process.env = { ...original, ...base, NODE_ENV: 'production', FRONTEND_ORIGIN: 'https://app.example.com', REDIS_URL: 'redis://cache.example.com:6379' }
     await expect(import('./config.js')).rejects.toThrow('rediss://')

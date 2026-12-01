@@ -6,6 +6,9 @@ const mocks = vi.hoisted(() => ({
   from: vi.fn(),
   upsert: vi.fn(),
   deleteEq: vi.fn(),
+  roleFeatureSession: null as { adminId: string } | null,
+  revokeRoleFeatureSessionsForUser: vi.fn(),
+  disconnectUserSockets: vi.fn(),
 }))
 
 vi.mock('../supabase.js', () => ({
@@ -15,12 +18,21 @@ vi.mock('../supabase.js', () => ({
 vi.mock('../middleware/auth.js', () => ({
   requireAuth: (_request: unknown, _response: unknown, next: () => void) =>
     next(),
+  resolveAuthenticatedUser: vi.fn(),
 }))
 vi.mock('express-rate-limit', () => ({
   default: () => (_request: unknown, _response: unknown, next: () => void) =>
     next(),
 }))
 vi.mock('../services/scaling.js', () => ({ limiterStore: () => undefined }))
+vi.mock('../services/roleSwitchSessions.js', () => ({
+  isRoleFeatureToken: (token: string) => token.startsWith('switch-'),
+  resolveRoleFeatureAccessToken: vi.fn(async () => mocks.roleFeatureSession),
+  revokeRoleFeatureSessionsForUser: (...args: unknown[]) => mocks.revokeRoleFeatureSessionsForUser(...args),
+}))
+vi.mock('../services/realtime.js', () => ({
+  disconnectUserSockets: (...args: unknown[]) => mocks.disconnectUserSockets(...args),
+}))
 
 import authRouter, { hashMpinForUser } from './auth.js'
 
@@ -36,6 +48,9 @@ function buildApp() {
 }
 
 beforeEach(() => {
+  mocks.roleFeatureSession = null
+  mocks.revokeRoleFeatureSessionsForUser.mockReset().mockResolvedValue(undefined)
+  mocks.disconnectUserSockets.mockReset()
   mocks.from.mockReset().mockReturnValue({
     upsert: mocks.upsert,
     delete: () => ({ eq: mocks.deleteEq }),
@@ -85,5 +100,26 @@ describe('MPIN credential storage', () => {
     expect(response.status).toBe(204)
     expect(mocks.from).toHaveBeenCalledWith('user_mpin_credentials')
     expect(mocks.deleteEq).toHaveBeenCalledWith('user_id', 'user-1')
+  })
+
+  it('revokes an active admin role-view session on logout', async () => {
+    mocks.roleFeatureSession = { adminId: 'admin-1' }
+    const response = await request(buildApp())
+      .post('/logout')
+      .set('authorization', 'Bearer switch-session')
+
+    expect(response.status).toBe(204)
+    expect(mocks.revokeRoleFeatureSessionsForUser).toHaveBeenCalledWith('admin-1')
+    expect(mocks.disconnectUserSockets).toHaveBeenCalledWith('admin-1')
+  })
+
+  it('does not refresh a role-feature access token', async () => {
+    const response = await request(buildApp())
+      .post('/mobile-refresh')
+      .set('authorization', 'Bearer switch-session')
+      .send({ refreshToken: 'r'.repeat(32) })
+
+    expect(response.status).toBe(403)
+    expect(response.body.code).toBe('ROLE_FEATURE_TOKEN_NOT_REFRESHABLE')
   })
 })

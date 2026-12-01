@@ -126,10 +126,14 @@ before changing it.
 - `backend/src/server.ts`
 - `backend/src/routes/auth.ts`
 - `backend/src/routes/adminAccess.ts`
+- `backend/src/routes/adminExtended.ts`
+- `backend/src/routes/adminExtended.test.ts`
 - `backend/src/routes/adminRoleFeatures.ts` (new)
 - `backend/src/routes/adminRoleFeatures.test.ts` (new)
-- `backend/src/routes/auth.roleFeatures.test.ts` (new)
 - `backend/src/routes/adminAccess.test.ts`
+- `backend/src/routes/partner.test.ts`
+- `backend/src/routes/auth.mpin.test.ts`
+- `backend/src/config.guard.test.ts`
 - `backend/src/services/authCache.ts`
 - `backend/src/services/realtime.ts`
 - `backend/src/services/realtime.test.ts`
@@ -138,6 +142,8 @@ before changing it.
 - `backend/src/services/roleManagement.ts` (new)
 - `backend/src/services/roleManagement.test.ts` (new)
 - `backend/supabase/migrations/004_admin_role_management.sql` (new)
+- `backend/src/config.ts`
+- `backend/.env.example`
 
 The existing config route and client flag readers already expose the two
 server-controlled flags and need no code change unless the contract tests
@@ -212,4 +218,23 @@ keys; they will be changed only if verification shows they do not fail closed.
 8. Realtime revocation must be verified for multiple clients/instances. A
    switch is per browser/app session; role changes and user suspension are
    global to the affected account.
+
+## Implementation update (backend in progress)
+
+- Added the backend feature-token/re-auth/session checks, role feature routes,
+  role-change RPC migration, audit/history storage, and Socket.IO revocation
+  paths in the files listed under Backend above.
+- Extended `backend/src/routes/adminExtended.ts` so pending dispatcher and
+  promoted-admin profiles use the existing Admin Accounts approval endpoint;
+  promotions remain pending and are not auto-approved.
+- Targeted backend lint passed. Six focused test files passed (44 tests) before
+  the role-preview contract was made transition-specific; rerun validation
+  after that change. No database migration has been applied or integration
+  tested. Web and Flutter work has not started.
+- The database RPC is intentionally PostgreSQL-specific to use one locked
+  transaction and Supabase refresh-session revocation. A future MySQL port
+  requires a separate implementation behind the same service contract.
+- Before enabling either flag, production still requires staged migration
+  validation, API/client completion, full automated tests, and operational
+  approval. Keep both flags off.
 

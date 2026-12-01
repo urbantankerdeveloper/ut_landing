@@ -5,8 +5,9 @@
 | Area | Check | Result |
 | --- | --- | --- |
 | Backend | Feature flag defaults, overrides, and invalid-value validation | Passed (4 tests) |
-| Backend | Full suite and TypeScript production build | Passed (544 tests; build succeeded) |
-| Backend | Admin authorization, approval state, reauth, switch revocation, role transaction/audit, safeguards, undo | Not implemented |
+| Backend | Full suite and TypeScript production build | Passed (562 tests; build succeeded) |
+| Backend | Admin authorization, approval state, reauth, switch revocation, role preview/audit, token expiry/logout | Passed (562 tests; lint/build succeeded) |
+| Backend | Role RPC transaction, open work, race/undo/database integration | Migration not applied; integration tests not run |
 | Web | Shared config parser accepts both flag keys | Passed (2 tests) |
 | Web | Full lint, tests, and production build | Passed (112 tests; lint/build succeeded) |
 | Web | Switcher/banner, role-change preview/confirmation/history/errors | Not implemented |

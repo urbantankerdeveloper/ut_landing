@@ -41,6 +41,15 @@ vi.mock('express-rate-limit', () => ({
   default: () => (_request: unknown, _response: unknown, next: () => void) => next(),
 }))
 vi.mock('../services/scaling.js', () => ({ limiterStore: () => undefined }))
+vi.mock('../services/authCache.js', () => ({
+  invalidateAuthProfile: vi.fn(async () => undefined),
+}))
+vi.mock('../services/roleSwitchSessions.js', () => ({
+  revokeRoleFeatureSessionsForUser: vi.fn(async () => undefined),
+}))
+vi.mock('../services/realtime.js', () => ({
+  disconnectUserSockets: vi.fn(),
+}))
 vi.mock('../middleware/auth.js', () => ({
   requireAuth: (request: object, _response: unknown, next: () => void) => {
     Object.assign(request, {
@@ -311,5 +320,9 @@ describe('admin access request endpoints', () => {
       }),
     ]))
     expect(mocks.respond.mock.calls.some(([, ops]) => ops.some((op) => op.name === 'delete'))).toBe(false)
+    const { revokeRoleFeatureSessionsForUser } = await import('../services/roleSwitchSessions.js')
+    const { disconnectUserSockets } = await import('../services/realtime.js')
+    expect(revokeRoleFeatureSessionsForUser).toHaveBeenCalledWith('existing-admin')
+    expect(disconnectUserSockets).toHaveBeenCalledWith('existing-admin')
   })
 })

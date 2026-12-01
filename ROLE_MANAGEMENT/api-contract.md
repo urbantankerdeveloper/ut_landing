@@ -31,6 +31,7 @@ Errors use `{ "code": "...", "error": "..." }`.
 | 409 | `SELF_ROLE_CHANGE_BLOCKED` | `You cannot change your own role.` |
 | 409 | `ROLE_CHANGE_CONFLICT` | `This user's role changed. Refresh and try again.` |
 | 409 | `UNDO_WINDOW_EXPIRED` | `The 24-hour undo period has expired.` |
+| 409 | `ROLE_SWITCH_ALREADY_ACTIVE` | `Switch back from the active role view before starting another.` |
 | 422 | `INVALID_ROLE` | `Choose a valid role.` |
 
 Other well-defined failure codes:
@@ -40,7 +41,10 @@ Other well-defined failure codes:
 | 400 | `INVALID_REQUEST` | `Check the information and try again.` |
 | 401 | `INVALID_SESSION` | `Your session has expired. Sign in again.` |
 | 401 | `INVALID_REAUTH_PROOF` | `Identity verification failed. Verify again to continue.` |
-| 409 | `ROLE_APPROVAL_PENDING` | `The role change is waiting for the required approval.` |
+| 401 | `ADMIN_SESSION_EXPIRED` | `Your admin session has expired. Sign in again.` |
+| 403 | `ROLE_FEATURE_TOKEN_NOT_REFRESHABLE` | `Role-view sessions cannot be refreshed. Sign in again.` |
+| 403 | `ROLE_APPROVAL_PENDING` | `The role change is waiting for the required approval.` |
+| 401 | `SESSION_REVOKED` | `Your session has expired. Sign in again.` |
 | 404 | `USER_NOT_FOUND` | `This user could not be found.` |
 | 404 | `ROLE_CHANGE_NOT_FOUND` | `This role change could not be found.` |
 
@@ -48,9 +52,9 @@ Re-auth proofs are issued by the server, single-use, bound to the admin,
 purpose, and client, and expire within five minutes. A proof is consumed
 atomically. Raw credentials are sent only to the dedicated TLS re-auth
 endpoint and are never placed in `reauthProof`, logs, analytics, or audit
-metadata. Supported verification methods are password, server-verified MPIN,
-or a phone OTP verified by the backend. A local biometric success alone is not
-server-verifiable proof.
+metadata. This release accepts password and server-verified MPIN. OTP is not
+accepted until a verified challenge can be bound to the admin and purpose. A
+local biometric success alone is not server-verifiable proof.
 
 ## Re-authentication proof
 
@@ -67,17 +71,7 @@ Request:
 ```
 
 `purpose` is `role-switch`, `role-change`, or `role-change-undo`. `method` is
-`password`, `mpin`, or `otp`. For OTP, send the verified challenge ID and code
-instead of `credential`:
-
-```json
-{
-  "purpose": "role-change",
-  "method": "otp",
-  "challengeId": "...",
-  "code": "123456"
-}
-```
+`password` or `mpin`; each takes the supplied `credential`.
 
 Success: `{ "reauthProof": "...", "expiresAt": "..." }`.
 The backend checks the matching feature flag, real admin approval/activity,
@@ -90,7 +84,7 @@ credential, rate limit, and existing session before issuing the proof.
 | `POST /api/admin/role-switch/start` | `{ "targetRole": "customer\|vendor\|dispatcher", "reauthProof": "..." }` | `{ "accessToken": "...", "switchId": "...", "activeRole": "...", "expiresAt": "..." }` |
 | `POST /api/admin/role-switch/stop` | `{}` | `{ "accessToken": "...", "activeRole": "admin" }` |
 | `GET /api/admin/role-switch/status` | — | `{ "switched": true, "switchId": "...", "activeRole": "...", "expiresAt": "..." }` |
-| `GET /api/admin/role-switch/sessions` | `?page=1&pageSize=25&outcome=` | `{ "rows": [], "page": 1, "pageSize": 25, "total": 0 }` |
+| `GET /api/admin/role-switch/sessions` | `?page=1&pageSize=25&outcome=&targetRole=` | `{ "rows": [], "page": 1, "pageSize": 25, "total": 0 }` |
 
 `start` issues a new backend-signed access token with the admin's real `sub`,
 `actualRole: "admin"`, `activeRole`, `switched: true`, and server-generated
@@ -123,10 +117,10 @@ every other mutation. Real identity remains the admin for all audit records.
 | Method and path | Request | Success response |
 | --- | --- | --- |
 | `GET /api/admin/users` | `?search=&role=&status=&page=1&pageSize=25` | `{ "rows": [], "page": 1, "pageSize": 25, "total": 0 }` |
-| `GET /api/admin/users/:id/role-change/preview` | — | Preview object below |
-| `POST /api/admin/users/:id/role-change` | `{ "newRole": "...", "reason": "...", "reauthProof": "...", "confirm": true, "expectedVersion": 1, "identityConfirmation": "..." }` | `{ "changeId": "...", "userId": "...", "fromRole": "...", "toRole": "...", "undoUntil": "..." }` |
-| `GET /api/admin/role-changes` | `?actorAdminId=&targetUserId=&fromRole=&toRole=&outcome=&page=1&pageSize=25` | `{ "rows": [], "page": 1, "pageSize": 25, "total": 0 }` |
-| `POST /api/admin/role-changes/:id/undo` | `{ "reauthProof": "...", "confirm": true, "expectedVersion": 1 }` | `{ "changeId": "...", "userId": "...", "fromRole": "...", "toRole": "...", "undone": true }` |
+| `GET /api/admin/users/:id/role-change/preview` | `?newRole=customer\|vendor\|dispatcher\|admin` | Preview object below |
+| `POST /api/admin/users/:id/role-change` | `{ "newRole": "...", "reason": "...", "reauthProof": "...", "confirm": true, "expectedVersion": 1, "identityConfirmation": "..." }` | `{ "changeId": "...", "userId": "...", "fromRole": "...", "toRole": "...", "undoUntil": "...", "version": 2, "approvalStatus": "pending", "notificationStatus": "queued\|not-queued\|failed" }` |
+| `GET /api/admin/role-changes` | `?actorAdminId=&targetUserId=&fromRole=&toRole=&page=1&pageSize=25` | `{ "rows": [], "page": 1, "pageSize": 25, "total": 0 }` |
+| `POST /api/admin/role-changes/:id/undo` | `{ "reauthProof": "...", "confirm": true, "expectedVersion": 1, "identityConfirmation": "..." }` | `{ "changeId": "...", "userId": "...", "fromRole": "...", "toRole": "...", "undone": true, "version": 2, "approvalStatus": "approved", "notificationStatus": "queued\|not-queued\|failed" }` |
 
 `newRole` is one of `customer`, `vendor`, `dispatcher`, or `admin`.
 `reason` is required. `confirm` must be `true`. `expectedVersion` is the
@@ -150,16 +144,26 @@ The preview is read-only and returns:
   },
   "dataDisposition": {
     "customerData": "preserved",
-    "existingRoleRecords": "deactivated-not-deleted",
-    "targetRoleProfile": "created-pending-approval",
+    "accountActivity": "preserved",
+    "existingRoleRecords": {
+      "action": "deactivated-not-deleted",
+      "records": ["vendors", "drivers", "vehicles"]
+    },
+    "assignments": "preserved-as-history",
+    "targetRoleProfile": {
+      "role": "vendor",
+      "action": "create-or-reset-vendor-profile",
+      "status": "pending-approval"
+    },
     "history": "preserved"
   }
 }
 ```
 
-The actual response describes the user's current records and exactly which
-records will be preserved, created pending approval, deactivated, or retained.
-No data is deleted. Block role changes while active/open bookings or
+`newRole` is required so the preview describes the selected transition. The
+actual response describes the user's current records and which records will
+be preserved, created pending approval, deactivated, or retained. No data is
+deleted. Block role changes while active/open bookings or
 fulfilments, assigned/in-progress work, or unsettled payments exist; show
 `OPEN_ORDERS_BLOCK` with the shared reassign-first message. Protect the last
 active approved admin and reject self-role changes. Changes and undo are

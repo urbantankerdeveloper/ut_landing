@@ -9,6 +9,14 @@ export function setRealtimeServer(server: Server) {
   realtimeServer = server
 }
 
+export function disconnectUserSockets(userId: string) {
+  realtimeServer?.in(`user:${userId}`).disconnectSockets(true)
+}
+
+export function disconnectRoleFeatureSockets(switchId: string) {
+  realtimeServer?.in(`role-feature:${switchId}`).disconnectSockets(true)
+}
+
 // Location pings are pushed live but not written to the admin feed. The lifecycle events repeat what booking.updated and notification.created already record.
 const transientRealtimeEvents = new Set(['booking.location.updated', 'booking.vendor_accepted', 'booking.delivered'])
 

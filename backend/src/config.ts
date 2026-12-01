@@ -101,6 +101,7 @@ const schema = z.object({
   ANALYTICS_RETENTION_DAYS: z.coerce.number().int().positive().default(90),
   ANALYTICS_ANONYMIZE_AFTER_DAYS: z.coerce.number().int().positive().default(7),
   OTP_HMAC_SECRET: z.string().min(32, 'OTP_HMAC_SECRET must be at least 32 characters').optional(),
+  ROLE_FEATURE_TOKEN_SECRET: z.string().min(32, 'ROLE_FEATURE_TOKEN_SECRET must be at least 32 characters').optional(),
   // Keep-alive must stay above the load balancer's idle timeout, or reused connections get reset (502s).
   HTTP_KEEP_ALIVE_TIMEOUT_MS: z.coerce.number().int().positive().default(65_000),
   HTTP_HEADERS_TIMEOUT_MS: z.coerce.number().int().positive().default(66_000),
@@ -127,6 +128,9 @@ const featureFlags = resolveFeatureFlags(
     ? undefined
     : parsed.WALLET_ENABLED === 'true',
 )
+if ((featureFlags.adminRoleSwitcher || featureFlags.adminRoleManagement) && !parsed.ROLE_FEATURE_TOKEN_SECRET) {
+  throw new Error('ROLE_FEATURE_TOKEN_SECRET (32+ characters) is required when an admin role feature flag is enabled.')
+}
 const serviceRoleKey = parsed.SUPABASE_SERVICE_ROLE_KEY ?? parsed.SUPABASE_SECRET_KEY
 const emailProvider = parsed.EMAIL_PROVIDER ?? (
   parsed.NODE_ENV === 'production' && parsed.RESEND_API_KEY ? 'resend' : 'smtp'
@@ -158,6 +162,7 @@ export const config = {
   EMAIL_PROVIDER: emailProvider,
   SUPABASE_SERVICE_ROLE_KEY: serviceRoleKey,
   OTP_HMAC_SECRET: otpHmacSecret,
+  ROLE_FEATURE_TOKEN_SECRET: parsed.ROLE_FEATURE_TOKEN_SECRET,
   MAIL_FROM: parsed.MAIL_FROM ?? parsed.SMTP_USER,
   DB_SSL_CA: parsed.DB_SSL_CA?.replace(/\\n/g, '\n'),
   CORS_ORIGINS: corsOrigins,

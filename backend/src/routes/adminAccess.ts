@@ -8,6 +8,9 @@ import { config } from '../config.js'
 import { limiterStore } from '../services/scaling.js'
 import { toE164IndianMobile } from '../lib/phone.js'
 import { logger } from '../lib/logger.js'
+import { invalidateAuthProfile } from '../services/authCache.js'
+import { revokeRoleFeatureSessionsForUser } from '../services/roleSwitchSessions.js'
+import { disconnectUserSockets } from '../services/realtime.js'
 import { isEmailConfigured, sendEmail } from '../services/providers.js'
 import { adminAccessGrantedEmail } from '../services/signupEmail.js'
 
@@ -185,6 +188,20 @@ router.patch('/admins/:id/status', requireAdmin, async (request, response) => {
     return response.status(500).json({ error: 'The admin account status could not be updated.' })
   }
   if (!data) return response.status(409).json({ error: 'Only approved admin accounts can be activated or deactivated.' })
+  try {
+    await Promise.all([
+      invalidateAuthProfile(data.id),
+      revokeRoleFeatureSessionsForUser(data.id),
+    ])
+    disconnectUserSockets(data.id)
+  } catch (revokeError) {
+    logger.error('admin_access.admin_session_revoke_failed', {
+      requestId: response.locals.requestId,
+      adminId: data.id,
+      error: revokeError instanceof Error ? revokeError.message : String(revokeError),
+    })
+    return response.status(503).json({ error: 'The admin status was changed, but sessions could not be revoked. Contact support.' })
+  }
   return response.json({ id: data.id, is_active: data.is_active })
 })
 

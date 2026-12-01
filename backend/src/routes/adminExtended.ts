@@ -11,6 +11,8 @@ import { transitionBooking, type BookingStatus } from '../services/bookingLifecy
 import { config } from '../config.js'
 import { buildVendorPayouts, DEFAULT_VENDOR_SHARE_RATE } from '../services/pricingMath.js'
 import { invalidateAuthProfile, invalidateAuthVendor } from '../services/authCache.js'
+import { revokeRoleFeatureSessionsForUser } from '../services/roleSwitchSessions.js'
+import { disconnectUserSockets } from '../services/realtime.js'
 import { getManualAssignmentModeEnabled, setManualAssignmentModeEnabled } from '../services/manualAssignmentMode.js'
 import { failure } from '../lib/httpErrors.js'
 import { notifyCustomerOfBookingStatus, notifyCustomerOfBookingWhatsApp } from '../services/bookingNotifications.js'
@@ -178,28 +180,44 @@ router.post('/vendors/:profileId/provision', async (request, response) => {
   response.status(201).json(data)
 })
 router.post('/vendors', async (request, response) => { const parsed = z.object({ email: z.string().email(), password: z.string().min(8), name: z.string().min(2).max(60), phone: z.string().regex(/^\d{10}$/), businessName: z.string().min(2), serviceZone: z.string().min(2), latitude: z.number().finite().min(-90).max(90).optional(), longitude: z.number().finite().min(-180).max(180).optional() }).superRefine((value, context) => { if ((value.latitude === undefined) !== (value.longitude === undefined)) context.addIssue({ code: 'custom', message: 'Latitude and longitude must be provided together.' }) }).safeParse(request.body); if (!parsed.success) return response.status(400).json({ error: 'Invalid vendor' }); const { data: auth, error: authError } = await supabase.auth.admin.createUser({ email: parsed.data.email, password: parsed.data.password, email_confirm: true, user_metadata: { full_name: parsed.data.name, phone: parsed.data.phone }, app_metadata: { role: 'vendor' } }); if (authError || !auth.user) return failure(response, 400, 'Vendor user could not be created.', 'adminExtended.vendor_user_failed', authError); const { error: profileError } = await supabase.from('profiles').upsert({ id: auth.user.id, full_name: parsed.data.name, phone_e164: toE164IndianMobile(parsed.data.phone), role: 'vendor' }); if (profileError) return databaseFailure(response, 'adminExtended.database_error', profileError, 400); await invalidateAuthProfile(auth.user.id); const { data, error } = await supabase.from('vendors').insert({ owner_profile_id: auth.user.id, business_name: parsed.data.businessName, phone_e164: parsed.data.phone, service_zone: parsed.data.serviceZone, latitude: parsed.data.latitude, longitude: parsed.data.longitude, verification: 'pending' }).select().single(); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400); await invalidateAuthVendor(auth.user.id); response.status(201).json(data) })
-router.get('/admin-accounts', async (request, response) => { const status = z.enum(['pending', 'approved', 'rejected']).optional().safeParse(request.query.status); if (!status.success) return response.status(400).json({ error: 'Invalid status filter' }); let query = supabase.from('profiles').select('id,full_name,username,role,approval_status,created_at').in('role', ['admin', 'vendor']).order('created_at', { ascending: false }); if (status.data) query = query.eq('approval_status', status.data); const { data, error } = await query; if (error) return databaseFailure(response, 'adminExtended.database_error', error, 500); response.json(data ?? []) })
+router.get('/admin-accounts', async (request, response) => { const status = z.enum(['pending', 'approved', 'rejected']).optional().safeParse(request.query.status); if (!status.success) return response.status(400).json({ error: 'Invalid status filter' }); let query = supabase.from('profiles').select('id,full_name,username,role,approval_status,created_at').in('role', ['admin', 'vendor', 'dispatcher']).order('created_at', { ascending: false }); if (status.data) query = query.eq('approval_status', status.data); const { data, error } = await query; if (error) return databaseFailure(response, 'adminExtended.database_error', error, 500); response.json(data ?? []) })
 router.patch('/admin-accounts/:id/approval', async (request, response) => {
   const parsed = z.object({ status: z.enum(['approved', 'rejected']) }).safeParse(request.body)
   if (!parsed.success || !z.string().uuid().safeParse(request.params.id).success) return response.status(400).json({ error: 'Invalid approval status' })
   if (request.params.id === request.profile?.id) return response.status(409).json({ error: 'You cannot change your own approval status.' })
   const { data: current, error: currentError } = await supabase
     .from('profiles')
-    .select('id,full_name,role,approval_status')
+    .select('id,full_name,role,approval_status,admin_approval_status,is_active')
     .eq('id', request.params.id)
-    .in('role', ['admin', 'vendor'])
+    .in('role', ['admin', 'vendor', 'dispatcher'])
     .maybeSingle()
   if (currentError) return databaseFailure(response, 'adminExtended.database_error', currentError, 400)
   if (!current) return response.status(404).json({ error: 'Account not found' })
+  const approvalUpdate = parsed.data.status === 'approved'
+    ? { approval_status: 'approved', ...(current.role === 'admin' ? { admin_approval_status: 'approved' } : {}) }
+    : { approval_status: 'rejected', ...(current.role === 'admin' ? { admin_approval_status: 'rejected' } : {}) }
   const { data, error } = await supabase
     .from('profiles')
-    .update({ approval_status: parsed.data.status })
+    .update(approvalUpdate)
     .eq('id', request.params.id)
-    .in('role', ['admin', 'vendor'])
-    .select('id,full_name,username,role,approval_status')
+    .in('role', ['admin', 'vendor', 'dispatcher'])
+    .select('id,full_name,username,role,approval_status,admin_approval_status')
     .maybeSingle()
   if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400)
   if (!data) return response.status(404).json({ error: 'Account not found' })
+  if (current.approval_status !== parsed.data.status) {
+    try {
+      await invalidateAuthProfile(current.id)
+      await revokeRoleFeatureSessionsForUser(current.id)
+      disconnectUserSockets(current.id)
+    } catch (revokeError) {
+      logger.error('adminExtended.role_approval_session_revoke_failed', {
+        userId: current.id,
+        error: revokeError instanceof Error ? revokeError.message : String(revokeError),
+      })
+      return response.status(503).json({ error: 'The approval was updated, but sessions could not be revoked. Contact support.' })
+    }
+  }
   if (current.role === 'vendor' && current.approval_status !== parsed.data.status) {
     void notifyVendorByProfileId(
       current.id,

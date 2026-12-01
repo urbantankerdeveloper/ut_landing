@@ -28,6 +28,7 @@ import supportRoutes from './routes/support.js'
 import analyticsRoutes from './routes/analytics.js'
 import partnerRoutes from './routes/partner.js'
 import adminAccessRoutes from './routes/adminAccess.js'
+import adminRoleFeatureRoutes from './routes/adminRoleFeatures.js'
 import deviceRoutes from './routes/devices.js'
 import dispatcherNotificationRoutes from './routes/dispatcherNotifications.js'
 import publicTrackingRoutes from './routes/publicTracking.js'
@@ -43,7 +44,6 @@ import { requestObservability } from './middleware/observability.js'
 import { createHealthRouter } from './routes/health.js'
 import { multiServiceAdminRoutes, multiServiceCustomerRoutes, multiServiceVendorRoutes } from './routes/multiServiceOrders.js'
 import { requireAuth, resolveAuthenticatedUser } from './middleware/auth.js'
-import { getCachedAuthProfile, getCachedVendorId } from './services/authCache.js'
 const redis = await createRedisPair()
 const app = express(); const httpServer = createServer(app)
 // Keep-alive above the load balancer's idle timeout avoids reused-connection resets. The request timeout bounds slow clients.
@@ -90,7 +90,7 @@ app.use(helmet({
 })); app.use((_request, response, next) => { response.setHeader('Permissions-Policy', 'camera=(self), geolocation=(self), microphone=(), payment=(self)'); next() }); app.use(cors(corsOptions)); app.use(compression()); app.use(rateLimit({ windowMs: 60_000, limit: 120, store: rateLimitStoreFor(redis), passOnStoreError: true, skip: (request) => request.path === '/health' || request.path === '/health/ready' || (request.method === 'GET' && !request.path.startsWith('/api/') && !request.path.startsWith('/socket.io')) })); app.use(express.json({ limit: '2mb', verify: (request, _response, buffer) => { if ((request as typeof request & { originalUrl?: string }).originalUrl === '/api/payment/razorpay/webhook') (request as typeof request & { rawBody?: Buffer }).rawBody = Buffer.from(buffer) } }))
 app.use(requestObservability(config.SLOW_REQUEST_MS))
 app.use(createHealthRouter({ redisConfigured: Boolean(config.REDIS_URL) }))
-app.use('/api/config', configRoutes); app.use('/api/auth', authRoutes); app.use('/api/devices', deviceRoutes); app.use('/api/dispatcher', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), dispatcherNotificationRoutes); app.use('/api/public', publicTrackingRoutes); app.use('/api/service-enquiries', serviceEnquiryRoutes); app.use('/api/customer', customerRoutes); app.use('/api/customer', customerExtendedRoutes); app.use('/api/customer', multiServiceCustomerRoutes); app.use('/api/vendor', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), vendorRoutes); app.use('/api/vendor', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), vendorExtendedRoutes); app.use('/api/vendor', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), multiServiceVendorRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminExtendedRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), multiServiceAdminRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminSmsTemplateRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminWhatsAppTemplateRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminEmailTemplateRoutes); app.use('/api/admin-access', adminAccessRoutes); app.use('/api/payment', paymentRoutes); app.use('/api/uploads', uploadRoutes); app.use('/api/support', supportRoutes); app.use('/api/analytics', analyticsRoutes); app.use('/api/partner', partnerRoutes); app.use(errorHandler)
+app.use('/api/config', configRoutes); app.use('/api/auth', authRoutes); app.use('/api/devices', deviceRoutes); app.use('/api/dispatcher', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), dispatcherNotificationRoutes); app.use('/api/public', publicTrackingRoutes); app.use('/api/service-enquiries', serviceEnquiryRoutes); app.use('/api/customer', customerRoutes); app.use('/api/customer', customerExtendedRoutes); app.use('/api/customer', multiServiceCustomerRoutes); app.use('/api/vendor', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), vendorRoutes); app.use('/api/vendor', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), vendorExtendedRoutes); app.use('/api/vendor', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), multiServiceVendorRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminExtendedRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), multiServiceAdminRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminSmsTemplateRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminWhatsAppTemplateRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminEmailTemplateRoutes); app.use('/api/admin', adminRoleFeatureRoutes); app.use('/api/admin-access', adminAccessRoutes); app.use('/api/payment', paymentRoutes); app.use('/api/uploads', uploadRoutes); app.use('/api/support', supportRoutes); app.use('/api/analytics', analyticsRoutes); app.use('/api/partner', partnerRoutes); app.use(errorHandler)
 if (serveFrontend) app.use(express.static(frontendDist, { index: 'index.html', setHeaders: (response, filePath) => {
   if (filePath.endsWith('index.html')) {
     response.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate')
@@ -114,31 +114,50 @@ io.use(async (socket, next) => {
     if (typeof token !== 'string' || !token) return rejectSocket('missing_token', 'Authentication required')
     const resolved = await resolveAuthenticatedUser(token)
     if (!resolved.user) return rejectSocket('invalid_session', 'Invalid session', resolved.error?.message)
+    const { data: profile, error: profileError } = await supabase.from('profiles')
+      .select('role,is_active,approval_status,admin_approval_status,auth_tokens_revoked_before')
+      .eq('id', resolved.user.id)
+      .maybeSingle()
+    if (profileError || !profile || profile.is_active !== true) {
+      return rejectSocket('profile_unavailable', 'Session authorization could not be verified.', profileError?.message)
+    }
+    if (profile.role !== 'customer' && profile.approval_status !== 'approved') {
+      return rejectSocket('role_pending', 'Your account role is waiting for approval.')
+    }
+    if (profile.role === 'admin' && profile.admin_approval_status !== 'approved') {
+      return rejectSocket('admin_pending', 'Your account role is waiting for approval.')
+    }
+    const revokedAt = profile.auth_tokens_revoked_before ? Date.parse(profile.auth_tokens_revoked_before) : Number.NaN
+    if (Number.isFinite(revokedAt) && (resolved.issuedAt === undefined || resolved.issuedAt * 1000 <= revokedAt)) {
+      return rejectSocket('session_revoked', 'Your session has expired. Sign in again.')
+    }
     socket.data.userId = resolved.user.id
+    socket.data.issuedAt = resolved.issuedAt
+    socket.data.roleFeatureSession = resolved.roleFeatureSession
+    socket.data.activeRole = resolved.roleFeatureSession?.activeRole ?? profile.role
+    socket.data.switched = resolved.roleFeatureSession?.switched === true
     next()
   } catch (error) {
     rejectSocket('auth_error', 'Realtime authentication failed', error instanceof Error ? error.message : String(error))
   }
 })
 // Resolves the role and vendor for a socket. Returns null when the lookup fails, and the caller disconnects.
-async function loadSocketContext(userId: string) {
+async function loadSocketContext(userId: string, activeRole?: string, switched = false) {
   try {
-    if (config.featureFlags.AUTH_PROFILE_CACHE) {
-      const [profile, vendorId] = await Promise.all([
-        getCachedAuthProfile(userId),
-        getCachedVendorId(userId),
-      ])
-      return { role: profile?.role ?? null, vendor: vendorId ? { id: vendorId } : null }
-    }
     const [{ data: profile, error: profileError }, { data: vendor, error: vendorError }] = await Promise.all([
       supabase.from('profiles').select('role').eq('id', userId).maybeSingle(),
-      supabase.from('vendors').select('id').eq('owner_profile_id', userId).maybeSingle(),
+      switched
+        ? Promise.resolve({ data: null, error: null })
+        : supabase.from('vendors').select('id').eq('owner_profile_id', userId).maybeSingle(),
     ])
     if (profileError || vendorError) {
       logger.error('realtime.user_context_failed', { userId, profileError: profileError?.message, vendorError: vendorError?.message })
       return null
     }
-    return { role: profile?.role ?? null, vendor: vendor ?? null }
+    return {
+      role: activeRole ?? profile?.role ?? null,
+      vendor: switched ? null : vendor ?? null,
+    }
   } catch (error) {
     logger.error('realtime.user_context_failed', { userId, error: error instanceof Error ? error.message : String(error) })
     return null
@@ -155,9 +174,15 @@ async function handleConnection(socket: Socket) {
       logger.error('realtime.handler_failed', { socketEvent: event, userId: socket.data.userId, error: error instanceof Error ? error.message : String(error) })
     }
   })
-  socket.join(`customer:${socket.data.userId}`)
+  socket.join(`user:${socket.data.userId}`)
+  const roleFeatureSession = socket.data.roleFeatureSession as { switched?: boolean; switchId?: string | null } | undefined
+  const switched = roleFeatureSession?.switched === true
+  const activeRole = socket.data.activeRole as string | undefined
+  if (switched && roleFeatureSession?.switchId) socket.join(`role-feature:${roleFeatureSession.switchId}`)
+  if (!switched || activeRole === 'customer') socket.join(`customer:${socket.data.userId}`)
+  if (switched && activeRole === 'dispatcher') socket.join(`dispatcher:${socket.data.userId}`)
   // Handlers are registered before the context lookup finishes, so a join sent right after connect is not dropped; each waits for the lookup.
-  const contextReady = loadSocketContext(socket.data.userId)
+  const contextReady = loadSocketContext(socket.data.userId, activeRole, switched)
   onSocketEvent('vendor:join', async (vendorId: unknown) => {
     const context = await contextReady
     if (typeof vendorId !== 'string' || !context?.vendor || context.vendor.id !== vendorId) return
@@ -192,9 +217,14 @@ async function handleConnection(socket: Socket) {
     socket.disconnect(true)
     return
   }
-  if (context.role === 'admin') socket.join('admins')
+  if (context.role === 'admin' && !switched) socket.join('admins')
   if (context.vendor) socket.join(`vendor:${context.vendor.id}`)
-  socket.emit('connected', { service: 'urban-tanker-realtime', vendorId: context.vendor?.id ?? null, role: context.role })
+  socket.emit('connected', {
+    service: 'urban-tanker-realtime',
+    vendorId: context.vendor?.id ?? null,
+    role: context.role,
+    switched,
+  })
 }
 io.on('connection', (socket) => {
   handleConnection(socket).catch((error) => {

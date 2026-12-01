@@ -74,6 +74,16 @@ transaction, audit, and client flows are deployed and verified. Client-side
 visibility is not authorization. Do not enable either flag in production based
 only on the availability of the flag keys.
 
+Before enabling either flag, set `ROLE_FEATURE_TOKEN_SECRET` to a securely
+generated secret of at least 32 characters in the backend environment. Keep
+the same value across API instances and never expose it to either client. Apply
+`backend/supabase/migrations/004_admin_role_management.sql` only after testing
+it against a staging database and reviewing the required privileges on
+`auth.sessions`; do not apply it directly to production without an approved
+backup and rollout. This migration uses PostgreSQL/Supabase-specific locking
+and RPCs and requires an equivalent implementation before any future MySQL
+migration.
+
 The frontend is served by Hostinger from `public_html`, and the backend API is available at `https://api.urbantanker.in`. Both web and Flutter clients use this API origin by default; their configuration supports switching back to Render if rollback is needed.
 
 **Frontend (Hostinger, `public_html`)**
