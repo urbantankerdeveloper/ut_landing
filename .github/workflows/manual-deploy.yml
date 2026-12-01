@@ -1,7 +1,7 @@
 # Manual deploy: runs only from the Actions tab (Run workflow). Choose which parts to deploy.
 #
 # Frontend: built here, uploaded to Hostinger's public_html over FTP(S).
-# Backend:  Render deploys the backend from its deploy hook (the API is not built here).
+# Backend:  packaged here for manual installation in Hostinger hPanel.
 #
 # One-time setup in GitHub (Settings):
 #   Variables (Actions):   HOSTINGER_FTP_PROTOCOL   optional: ftps (default) or ftp, as shown in hPanel
@@ -10,7 +10,7 @@
 #                          HOSTINGER_FTP_USERNAME   FTP username
 #                          HOSTINGER_FTP_PASSWORD   FTP password
 #                          HOSTINGER_FTP_SERVER_DIR upload folder, e.g. public_html/
-#                          RENDER_DEPLOY_HOOK_URL   Render → urban-tanker-backend → Settings → Deploy Hook
+# Backend package:          Download the hostinger-backend-package artifact from this workflow run
 #   Environment:           production               add required reviewers to approve each deploy
 
 name: Manual deploy
@@ -23,7 +23,7 @@ on:
         type: boolean
         default: true
       deploy_backend:
-        description: Trigger the backend deploy on Render
+        description: Build a Hostinger backend package for manual installation
         type: boolean
         default: true
 
@@ -71,6 +71,10 @@ jobs:
       - name: Build backend
         run: npm run build --prefix backend
 
+      - name: Package backend for Hostinger
+        if: inputs.deploy_backend
+        run: npm run package:hostinger --prefix backend
+
       - name: Build frontend
         if: inputs.deploy_frontend
         env:
@@ -85,6 +89,15 @@ jobs:
           name: frontend-dist
           path: dist
           include-hidden-files: true
+          retention-days: 7
+
+      - name: Upload Hostinger backend package
+        if: inputs.deploy_backend
+        uses: actions/upload-artifact@v4
+        with:
+          name: hostinger-backend-package
+          path: backend/hostinger-upload.zip
+          if-no-files-found: error
           retention-days: 7
 
   deploy-frontend:
@@ -116,26 +129,10 @@ jobs:
           server-dir: ${{ secrets.HOSTINGER_FTP_SERVER_DIR }}
           dangerous-clean-slate: false
 
-  deploy-backend:
-    name: Deploy backend to Render
-    needs: verify
-    if: inputs.deploy_backend
-    runs-on: ubuntu-latest
-    environment: production
-    steps:
-      - name: Trigger Render deploy
-        env:
-          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
-        run: curl --fail --silent --show-error -X POST "$RENDER_DEPLOY_HOOK_URL"
-
-      # Render keeps serving the old instance until the new one is live, so this check can pass early. Check the Render dashboard for the final status.
-      - name: Check backend health
-        env:
-          BACKEND_HEALTH_URL: https://urban-tanker-backend.onrender.com/health
+      - name: Smoke-test live website and API readiness
         run: |
-          for attempt in $(seq 1 30); do
-            if curl --fail --silent --show-error "$BACKEND_HEALTH_URL"; then echo; exit 0; fi
-            sleep 20
-          done
-          echo "Backend health check did not pass within 10 minutes" >&2
-          exit 1
+          curl --fail --silent --show-error --location --output /dev/null https://www.urbantanker.in/
+          readiness="$(curl --fail --silent --show-error https://api.urbantanker.in/health/ready)"
+          echo "$readiness"
+          echo "$readiness" | grep -Eq '"ok"[[:space:]]*:[[:space:]]*true'
+          echo "$readiness" | grep -Eq '"database"[[:space:]]*:[[:space:]]*"ready"'

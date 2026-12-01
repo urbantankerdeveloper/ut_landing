@@ -16,6 +16,10 @@ import { listWindow, sendList, type ListWindow } from '../lib/listParams.js'
 import { config } from '../config.js'
 import { createInvoiceIfEligible } from '../services/invoices.js'
 import { getCachedVendorId } from '../services/authCache.js'
+<<<<<<< HEAD
+=======
+import { emitParentOrderUpdate } from '../services/multiServiceOrderUpdates.js'
+>>>>>>> main
 const exactCount = (range: ListWindow) => (range.mode === 'paged' ? { count: 'exact' as const } : undefined)
 const optionalCoordinateFields = {
   latitude: z.number().finite().min(-90).max(90).optional(),
@@ -43,9 +47,25 @@ router.get('/profile', async (request, response) => {
 })
 router.patch('/profile/location', async (_request, response) => response.status(403).json({ error: 'Vendor coordinates are managed by Urban Tanker operations.' }))
 const statusMap: Record<string, string> = { Accepted: 'accepted', accepted: 'accepted', 'En route': 'en_route', en_route: 'en_route', Arrived: 'arrived', arrived: 'arrived', Delivered: 'delivered', delivered: 'delivered', Rejected: 'cancelled', rejected: 'cancelled', cancelled: 'cancelled' }
-const vendorOrderMutationSchema = z.object({ action: z.enum(['accept','reject','status','assign']), status: z.string().optional(), reason: z.string().trim().min(2).max(500).optional(), vehicleId: z.string().uuid().optional(), driverId: z.string().uuid().optional() }).superRefine((value, context) => {
+const vendorOrderMutationSchema = z.object({
+  action: z.enum(['accept', 'reject', 'status', 'assign']),
+  status: z.string().optional(),
+  reason: z.string().trim().min(2).max(500).optional(),
+  vehicleId: z.string().uuid().optional(),
+  driverId: z.string().uuid().optional(),
+  expectedStatus: z.enum(['pending_vendor', 'vendor_assigned', 'accepted', 'en_route', 'arrived', 'delivered', 'cancelled']).optional(),
+  offlineMutationId: z.string().uuid().optional(),
+}).superRefine((value, context) => {
   const requestedStatus = value.action === 'reject' ? 'cancelled' : value.action === 'status' && value.status ? statusMap[value.status] : undefined
   if (requestedStatus === 'cancelled' && !value.reason) context.addIssue({ code: 'custom', path: ['reason'], message: 'Cancellation reason is required' })
+  if (value.offlineMutationId && (value.action !== 'status' || !value.expectedStatus)) {
+    context.addIssue({ code: 'custom', path: ['expectedStatus'], message: 'Offline updates require a status transition and its original status.' })
+  }
+  if (value.offlineMutationId &&
+      ((value.expectedStatus === 'accepted' && value.status !== 'en_route') ||
+       (value.expectedStatus === 'en_route' && value.status !== 'arrived'))) {
+    context.addIssue({ code: 'custom', path: ['status'], message: 'Offline transition does not match the saved status.' })
+  }
 })
 async function ensureAssignmentForAcceptance(bookingId: string, vendor: string, vehicleId?: string, driverId?: string) {
   const { data, error } = await supabase.from('bookings').select('vendor_id,vehicle_id,driver_id').eq('id', bookingId).maybeSingle()
@@ -80,9 +100,64 @@ async function handleVendorOrderTransition(request: Request, response: Response)
   if (!vendor) return response.status(404).json({ error: 'Vendor profile not found' })
   const parsed = vendorOrderMutationSchema.safeParse(request.body)
   if (!parsed.success) return response.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid order mutation' })
-  const { data: current, error: currentError } = await supabase.from('bookings').select('id,reference,status,vendor_id,vehicle_id,driver_id,customer_id').eq('id', request.params.id).maybeSingle()
+  const { data: current, error: currentError } = await supabase.from('bookings').select('*').eq('id', request.params.id).maybeSingle()
   if (currentError) return databaseFailure(response, 'vendorExtended.database_error', currentError, 500)
   if (!current) return response.status(404).json({ error: 'Booking not found' })
+  let offlineMutation: Record<string, unknown> | null = null
+  if (parsed.data.offlineMutationId) {
+    const { data, error } = await supabase.from('offline_mutations')
+      .select('*')
+      .eq('id', parsed.data.offlineMutationId)
+      .eq('actor_id', request.authUser!.id)
+      .maybeSingle()
+    if (error) return databaseFailure(response, 'vendor.offline_mutation_lookup_failed', error, 500)
+    if (!data || data.mutation_type !== 'order_transition' || data.entity_type !== 'booking' || data.entity_id !== current.id) {
+      return response.status(404).json({ error: 'Offline status update not found.' })
+    }
+    const savedPayload = data.payload as Record<string, unknown>
+    if (
+      savedPayload.action !== parsed.data.action ||
+      savedPayload.status !== parsed.data.status ||
+      savedPayload.expectedStatus !== parsed.data.expectedStatus
+    ) {
+      return response.status(409).json({ error: 'Offline update payload does not match the saved command.' })
+    }
+    if (data.conflict_status === 'applied') return response.json(data)
+    if (data.conflict_status === 'discarded') return response.status(409).json({ error: 'Offline update was discarded.' })
+    if (data.conflict_status === 'conflict') {
+      return response.status(409).json({ error: data.last_error ?? 'Order status changed; review this update manually.' })
+    }
+    if (current.status === parsed.data.status && current.vendor_id === vendor) {
+      const { data: appliedMutation, error: appliedError } = await supabase.from('offline_mutations')
+        .update({ conflict_status: 'applied', server_version: 1, last_error: null, updated_at: new Date().toISOString() })
+        .eq('id', data.id)
+        .eq('actor_id', request.authUser!.id)
+        .select()
+        .single()
+      if (appliedError) return databaseFailure(response, 'vendor.offline_mutation_update_failed', appliedError, 500)
+      return response.json(appliedMutation)
+    }
+    const { data: claimed, error: claimError } = await supabase.from('offline_mutations')
+      .update({ conflict_status: 'processing', last_error: null, updated_at: new Date().toISOString() })
+      .eq('id', data.id)
+      .eq('actor_id', request.authUser!.id)
+      .eq('conflict_status', 'queued')
+      .select()
+      .maybeSingle()
+    if (claimError) return databaseFailure(response, 'vendor.offline_mutation_claim_failed', claimError, 500)
+    if (!claimed) {
+      const { data: latest, error: latestError } = await supabase.from('offline_mutations')
+        .select('*')
+        .eq('id', data.id)
+        .eq('actor_id', request.authUser!.id)
+        .maybeSingle()
+      if (latestError) return databaseFailure(response, 'vendor.offline_mutation_lookup_failed', latestError, 500)
+      if (latest?.conflict_status === 'applied') return response.json(latest)
+      if (latest?.conflict_status === 'processing') return response.status(202).json(latest)
+      return response.status(409).json({ error: latest?.last_error ?? 'Offline update needs manual review.' })
+    }
+    offlineMutation = data
+  }
   if (parsed.data.action === 'reject' && current.status === 'pending_vendor' && !current.vendor_id) {
     const { data: vendorProfile } = await supabase.from('vendors').select('owner_profile_id').eq('id', vendor).maybeSingle()
     if (!vendorProfile?.owner_profile_id) return response.status(404).json({ error: 'Vendor profile not found' })
@@ -120,11 +195,42 @@ async function handleVendorOrderTransition(request: Request, response: Response)
     vehicleId = assignment.vehicleId
     driverId = assignment.driverId
   }
-  const { data, error } = await transitionBooking({ bookingId: current.id, actorId: request.authUser!.id, status: requestedStatus as BookingStatus, cancellationReason: parsed.data.reason, vendorId: vendor, vehicleId, driverId })
+  const { data, error } = await transitionBooking({
+    bookingId: current.id,
+    actorId: request.authUser!.id,
+    status: requestedStatus as BookingStatus,
+    expectedStatus: parsed.data.expectedStatus as BookingStatus | undefined,
+    cancellationReason: parsed.data.reason,
+    vendorId: vendor,
+    vehicleId,
+    driverId,
+  })
   if (error || !data) {
     const message = error?.message ?? 'Booking transition failed'
+    let offlineConflictMessage: string | null = null
+    if (offlineMutation) {
+      offlineConflictMessage = /OFFLINE_STATUS_CONFLICT/.test(message)
+        ? 'Order status changed since this update was saved. Review it before retrying.'
+        : 'The saved order update could not be applied. Review it before retrying.'
+      const { error: updateError } = await supabase.from('offline_mutations')
+        .update({ conflict_status: 'conflict', last_error: offlineConflictMessage, updated_at: new Date().toISOString() })
+        .eq('id', offlineMutation.id)
+        .eq('actor_id', request.authUser!.id)
+      if (updateError) return databaseFailure(response, 'vendor.offline_mutation_update_failed', updateError, 500)
+    }
+    if (offlineConflictMessage) return response.status(409).json({ error: offlineConflictMessage, code: 'OFFLINE_STATUS_CONFLICT' })
     if (parsed.data.action === 'accept' && /BOOKING_VENDOR_MISMATCH|INVALID_BOOKING_TRANSITION/.test(message)) return response.status(409).json({ error: 'Order already accepted by another vendor.' })
     return failure(response, message.includes('NOT_FOUND') ? 404 : 409, message.includes('NOT_FOUND') ? 'Booking not found.' : 'The booking cannot be updated in its current state.', 'vendor.transition_failed', error)
+  }
+  if (offlineMutation) {
+    const { data: appliedMutation, error: updateError } = await supabase.from('offline_mutations')
+      .update({ conflict_status: 'applied', server_version: 1, last_error: null, updated_at: new Date().toISOString() })
+      .eq('id', offlineMutation.id)
+      .eq('actor_id', request.authUser!.id)
+      .select()
+      .single()
+    if (updateError) return databaseFailure(response, 'vendor.offline_mutation_update_failed', updateError, 500)
+    offlineMutation = appliedMutation
   }
   const customerId = (data as { customer_id?: string }).customer_id
   if (requestedStatus === 'delivered') {
@@ -154,13 +260,226 @@ async function handleVendorOrderTransition(request: Request, response: Response)
   } else if (requestedStatus === 'vendor_assigned' || requestedStatus === 'en_route' || requestedStatus === 'arrived' || requestedStatus === 'cancelled') {
     void notifyCustomerOfBookingStatus(current.id, requestedStatus)
   }
-  return response.json(data)
+  return response.json(offlineMutation ?? data)
 }
 async function shareAssignment(data: Record<string, unknown>) { try { await notifyCustomerOfAssignment(data as Parameters<typeof notifyCustomerOfAssignment>[0]) } catch (error) { logger.warn('booking.assignment_notification_failed', { bookingId: data.id, error: error instanceof Error ? error.message : 'Unknown error' }) } }
-router.post('/offline-mutations', async (request, response) => { const parsed = z.object({ mutationType: z.string().min(2), entityType: z.string().min(2), entityId: z.string().uuid().optional(), payload: z.record(z.string(), z.unknown()).default({}), clientVersion: z.number().int().positive().default(1) }).safeParse(request.body); if (!parsed.success) return response.status(400).json({ error: 'Invalid offline mutation' }); const { data, error } = await supabase.from('offline_mutations').insert({ actor_id: request.authUser!.id, mutation_type: parsed.data.mutationType, entity_type: parsed.data.entityType, entity_id: parsed.data.entityId, payload: parsed.data.payload, client_version: parsed.data.clientVersion }).select().single(); if (error) return databaseFailure(response, 'vendorExtended.database_error', error, 400); response.status(201).json(data) })
+router.post('/offline-mutations', async (request, response) => {
+  const parsed = z.object({
+    id: z.string().uuid().optional(),
+    mutationType: z.string().min(2),
+    entityType: z.string().min(2),
+    entityId: z.string().uuid().optional(),
+    payload: z.record(z.string(), z.unknown()).default({}),
+    clientVersion: z.number().int().positive().default(1),
+  }).safeParse(request.body)
+  if (!parsed.success) return response.status(400).json({ error: 'Invalid offline mutation' })
+  if (parsed.data.mutationType === 'order_transition' || parsed.data.mutationType === 'fulfilment_transition') {
+    const payload = z.object({
+      action: z.literal('status'),
+      status: z.enum(['en_route', 'arrived']),
+      expectedStatus: z.enum(['accepted', 'en_route']),
+    }).strict().superRefine((value, context) => {
+      if ((value.expectedStatus === 'accepted' && value.status !== 'en_route') ||
+          (value.expectedStatus === 'en_route' && value.status !== 'arrived')) {
+        context.addIssue({ code: 'custom', message: 'Status transition precondition does not match.' })
+      }
+    }).safeParse(parsed.data.payload)
+    const expectedEntityType = parsed.data.mutationType === 'order_transition' ? 'booking' : 'fulfilment'
+    if (!parsed.data.id || parsed.data.entityType !== expectedEntityType || !parsed.data.entityId || !payload.success) {
+      return response.status(400).json({ error: 'Only status transitions with an original status can be queued.' })
+    }
+    const { data: existing, error: lookupError } = await supabase.from('offline_mutations')
+      .select('*')
+      .eq('id', parsed.data.id)
+      .maybeSingle()
+    if (lookupError) return databaseFailure(response, 'vendorExtended.database_error', lookupError, 500)
+    if (existing) {
+      const savedPayload = existing.payload as Record<string, unknown>
+      if (
+        existing.actor_id !== request.authUser!.id ||
+        existing.mutation_type !== parsed.data.mutationType ||
+        existing.entity_type !== parsed.data.entityType ||
+        existing.entity_id !== parsed.data.entityId ||
+        savedPayload.action !== payload.data.action ||
+        savedPayload.status !== payload.data.status ||
+        savedPayload.expectedStatus !== payload.data.expectedStatus
+      ) return response.status(409).json({ error: 'Mutation ID is already bound to another command.' })
+      return response.json(existing)
+    }
+    const { data, error } = await supabase.from('offline_mutations').insert({
+      id: parsed.data.id,
+      actor_id: request.authUser!.id,
+      mutation_type: parsed.data.mutationType,
+      entity_type: parsed.data.entityType,
+      entity_id: parsed.data.entityId,
+      payload: parsed.data.payload,
+      client_version: parsed.data.clientVersion,
+    }).select().single()
+    if (error) return databaseFailure(response, 'vendorExtended.database_error', error, 400)
+    return response.status(200).json(data)
+  }
+  const { data, error } = await supabase.from('offline_mutations').insert({
+    actor_id: request.authUser!.id,
+    mutation_type: parsed.data.mutationType,
+    entity_type: parsed.data.entityType,
+    entity_id: parsed.data.entityId,
+    payload: parsed.data.payload,
+    client_version: parsed.data.clientVersion,
+  }).select().single()
+  if (error) return databaseFailure(response, 'vendorExtended.database_error', error, 400)
+  response.status(201).json(data)
+})
 router.get('/offline-mutations', async (request, response) => { const { data, error } = await supabase.from('offline_mutations').select('*').eq('actor_id', request.authUser!.id).order('created_at', { ascending: false }).limit(100); if (error) return databaseFailure(response, 'vendorExtended.database_error', error, 500); response.json(data ?? []) })
-router.post('/offline-mutations/:id/retry', async (request, response) => { const { data, error } = await supabase.from('offline_mutations').update({ conflict_status: 'queued', last_error: null, updated_at: new Date().toISOString() }).eq('id', request.params.id).eq('actor_id', request.authUser!.id).select().single(); if (error) return databaseFailure(response, 'vendorExtended.database_error', error, 400); response.json(data) })
-router.delete('/offline-mutations/:id', async (request, response) => { const { error } = await supabase.from('offline_mutations').update({ conflict_status: 'discarded', updated_at: new Date().toISOString() }).eq('id', request.params.id).eq('actor_id', request.authUser!.id); if (error) return databaseFailure(response, 'vendorExtended.database_error', error, 400); response.status(204).send() })
+
+async function replayOfflineFulfilmentMutation(
+  request: Request,
+  response: Response,
+  mutation: Record<string, unknown>,
+) {
+  const vendor = await vendorId(request.authUser!.id)
+  if (!vendor) return response.status(404).json({ error: 'Vendor profile not found.' })
+  const payload = z.object({
+    action: z.literal('status'),
+    status: z.enum(['en_route', 'arrived']),
+    expectedStatus: z.enum(['accepted', 'en_route']),
+  }).superRefine((value, context) => {
+    if ((value.expectedStatus === 'accepted' && value.status !== 'en_route') ||
+        (value.expectedStatus === 'en_route' && value.status !== 'arrived')) {
+      context.addIssue({ code: 'custom', message: 'Status transition precondition does not match.' })
+    }
+  }).safeParse(mutation.payload)
+  if (!payload.success || typeof mutation.id !== 'string' || typeof mutation.entity_id !== 'string') {
+    return response.status(400).json({ error: 'Saved fulfilment update is invalid.' })
+  }
+  const { data: currentFulfilment, error: currentError } = await supabase.from('order_fulfilments')
+    .select('status')
+    .eq('id', mutation.entity_id)
+    .eq('vendor_id', vendor)
+    .maybeSingle()
+  if (currentError) return databaseFailure(response, 'vendor.offline_fulfilment_lookup_failed', currentError, 500)
+  if (currentFulfilment?.status === payload.data.status) {
+    const { data: appliedMutation, error: appliedError } = await supabase.from('offline_mutations')
+      .update({ conflict_status: 'applied', server_version: 1, last_error: null, updated_at: new Date().toISOString() })
+      .eq('id', mutation.id)
+      .eq('actor_id', request.authUser!.id)
+      .select()
+      .single()
+    if (appliedError) return databaseFailure(response, 'vendor.offline_mutation_update_failed', appliedError, 500)
+    return response.json(appliedMutation)
+  }
+  const { data: claimed, error: claimError } = await supabase.from('offline_mutations')
+    .update({ conflict_status: 'processing', last_error: null, updated_at: new Date().toISOString() })
+    .eq('id', mutation.id)
+    .eq('actor_id', request.authUser!.id)
+    .eq('conflict_status', 'queued')
+    .select()
+    .maybeSingle()
+  if (claimError) return databaseFailure(response, 'vendor.offline_mutation_claim_failed', claimError, 500)
+  if (!claimed) {
+    const { data: latest, error: latestError } = await supabase.from('offline_mutations')
+      .select('*')
+      .eq('id', mutation.id)
+      .eq('actor_id', request.authUser!.id)
+      .maybeSingle()
+    if (latestError) return databaseFailure(response, 'vendor.offline_mutation_lookup_failed', latestError, 500)
+    if (latest?.conflict_status === 'applied') return response.json(latest)
+    if (latest?.conflict_status === 'processing') return response.status(202).json(latest)
+    return response.status(409).json({ error: latest?.last_error ?? 'Offline update needs manual review.' })
+  }
+
+  const { data: outcome, error } = await supabase.rpc('transition_multi_service_fulfilment_if_status', {
+    p_fulfilment_id: mutation.entity_id,
+    p_vendor_id: vendor,
+    p_expected_status: payload.data.expectedStatus,
+    p_next_status: payload.data.status,
+  })
+  if (error || !(outcome as { updated?: boolean } | null)?.updated) {
+    const reason = (outcome as { reason?: string } | null)?.reason
+    const message = reason === 'status_conflict'
+      ? 'Fulfilment status changed since this update was saved. Review it before retrying.'
+      : 'The saved fulfilment update could not be applied. Review it before retrying.'
+    const { error: updateError } = await supabase.from('offline_mutations')
+      .update({ conflict_status: 'conflict', last_error: message, updated_at: new Date().toISOString() })
+      .eq('id', mutation.id)
+      .eq('actor_id', request.authUser!.id)
+    if (updateError) return databaseFailure(response, 'vendor.offline_mutation_update_failed', updateError, 500)
+    return response.status(409).json({ error: message })
+  }
+  const appliedOutcome = outcome as { updated: true; orderId?: string }
+  const { data: appliedMutation, error: updateError } = await supabase.from('offline_mutations')
+    .update({ conflict_status: 'applied', server_version: 1, last_error: null, updated_at: new Date().toISOString() })
+    .eq('id', mutation.id)
+    .eq('actor_id', request.authUser!.id)
+    .select()
+    .single()
+  if (updateError) return databaseFailure(response, 'vendor.offline_mutation_update_failed', updateError, 500)
+  if (appliedOutcome.orderId) await emitParentOrderUpdate(appliedOutcome.orderId)
+  return response.json(appliedMutation)
+}
+
+async function replayOfflineMutation(request: Request, response: Response, allowConflict: boolean) {
+  const { data, error } = await supabase.from('offline_mutations')
+    .select('*')
+    .eq('id', request.params.id)
+    .eq('actor_id', request.authUser!.id)
+    .maybeSingle()
+  if (error) return databaseFailure(response, 'vendorExtended.database_error', error, 500)
+  if (!data) return response.status(404).json({ error: 'Offline update not found.' })
+  const isBookingTransition = data.mutation_type === 'order_transition' && data.entity_type === 'booking'
+  const isFulfilmentTransition = data.mutation_type === 'fulfilment_transition' && data.entity_type === 'fulfilment'
+  if ((!isBookingTransition && !isFulfilmentTransition) || !data.entity_id) {
+    return response.status(409).json({ error: 'This saved update type cannot be replayed.' })
+  }
+  if (data.conflict_status === 'applied') return response.json(data)
+  if (data.conflict_status === 'discarded') return response.status(409).json({ error: 'Offline update was discarded.' })
+  if (data.conflict_status === 'conflict' && !allowConflict) {
+    return response.status(409).json({ error: data.last_error ?? 'Review this update manually before retrying.' })
+  }
+  if (data.conflict_status === 'processing') {
+    const staleBefore = new Date(Date.now() - 5 * 60_000).toISOString()
+    const { data: released, error: releaseError } = await supabase.from('offline_mutations')
+      .update({ conflict_status: 'queued', updated_at: new Date().toISOString() })
+      .eq('id', data.id)
+      .eq('actor_id', request.authUser!.id)
+      .eq('conflict_status', 'processing')
+      .lt('updated_at', staleBefore)
+      .select()
+      .maybeSingle()
+    if (releaseError) return databaseFailure(response, 'vendor.offline_mutation_release_failed', releaseError, 500)
+    if (!released) return response.status(202).json(data)
+  }
+  if (data.conflict_status === 'conflict' && allowConflict) {
+    const { error: resetError } = await supabase.from('offline_mutations')
+      .update({ conflict_status: 'queued', last_error: null, updated_at: new Date().toISOString() })
+      .eq('id', data.id)
+      .eq('actor_id', request.authUser!.id)
+      .eq('conflict_status', 'conflict')
+    if (resetError) return databaseFailure(response, 'vendor.offline_mutation_retry_failed', resetError, 500)
+  }
+  if (isFulfilmentTransition) return replayOfflineFulfilmentMutation(request, response, data)
+  request.params.id = data.entity_id
+  request.body = { ...(data.payload as Record<string, unknown>), offlineMutationId: data.id }
+  return handleVendorOrderTransition(request, response)
+}
+router.post('/offline-mutations/:id/replay', async (request, response) => replayOfflineMutation(request, response, false))
+router.post('/offline-mutations/:id/retry', async (request, response) => replayOfflineMutation(request, response, true))
+router.delete('/offline-mutations/:id', async (request, response) => {
+  const { data: mutation, error: lookupError } = await supabase.from('offline_mutations')
+    .select('conflict_status')
+    .eq('id', request.params.id)
+    .eq('actor_id', request.authUser!.id)
+    .maybeSingle()
+  if (lookupError) return databaseFailure(response, 'vendorExtended.database_error', lookupError, 500)
+  if (!mutation) return response.status(404).json({ error: 'Offline update not found.' })
+  if (mutation.conflict_status === 'applied') return response.status(409).json({ error: 'An applied update cannot be discarded.' })
+  if (mutation.conflict_status === 'processing') return response.status(409).json({ error: 'An update being processed cannot be discarded.' })
+  const { error } = await supabase.from('offline_mutations')
+    .update({ conflict_status: 'discarded', updated_at: new Date().toISOString() })
+    .eq('id', request.params.id)
+    .eq('actor_id', request.authUser!.id)
+  if (error) return databaseFailure(response, 'vendorExtended.database_error', error, 400)
+  response.status(204).send()
+})
 router.patch('/orders/:id/transition', handleVendorOrderTransition)
 router.patch('/orders/:id', handleVendorOrderTransition)
 router.post('/location', async (request, response) => { const vendor = await vendorId(request.authUser!.id); const parsed = z.object({ bookingId: z.string().uuid(), latitude: z.number().finite().min(-90).max(90), longitude: z.number().finite().min(-180).max(180), accuracy: z.number().finite().nonnegative().optional() }).safeParse(request.body); if (!vendor || !parsed.success) return response.status(400).json({ error: 'Invalid location' }); const { data: booking, error: bookingError } = await supabase.from('bookings').select('id,status').eq('id', parsed.data.bookingId).eq('vendor_id', vendor).single(); if (bookingError || !booking) return response.status(404).json({ error: 'Vendor booking not found' }); if (!['en_route', 'arrived'].includes(booking.status)) return response.status(409).json({ error: 'Location updates are only allowed while a booking is en route or arrived' }); const { data, error } = await supabase.from('vendor_location_updates').insert({ booking_id: parsed.data.bookingId, vendor_id: vendor, latitude: parsed.data.latitude, longitude: parsed.data.longitude, accuracy_metres: parsed.data.accuracy }).select().single(); if (error) return databaseFailure(response, 'vendor.location_failed', error, 400); const locationPayload = { bookingId: parsed.data.bookingId, latitude: parsed.data.latitude, longitude: parsed.data.longitude, accuracy: parsed.data.accuracy, recorded_at: data.recorded_at }; emitRealtimeToBooking(parsed.data.bookingId, 'booking.location.updated', locationPayload); response.status(201).json(data) })

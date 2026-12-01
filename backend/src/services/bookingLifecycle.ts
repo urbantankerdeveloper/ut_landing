@@ -1,4 +1,5 @@
 import { supabase } from '../supabase.js'
+import { notifyDispatchersOfOrderStatus } from './dispatcherNotifications.js'
 
 export type BookingStatus = 'pending_vendor' | 'vendor_assigned' | 'accepted' | 'en_route' | 'arrived' | 'delivered' | 'cancelled'
 
@@ -20,14 +21,27 @@ export function canCustomerCancelBooking(status: string) {
   return status === 'pending_vendor' || status === 'vendor_assigned'
 }
 
-export async function transitionBooking(input: { bookingId: string; actorId: string; status: BookingStatus; cancellationReason?: string; vendorId?: string; vehicleId?: string; driverId?: string }) {
-  return supabase.rpc('transition_booking', {
+export async function transitionBooking(input: { bookingId: string; actorId: string; status: BookingStatus; expectedStatus?: BookingStatus; cancellationReason?: string; vendorId?: string; vehicleId?: string; driverId?: string }) {
+  const rpc = input.expectedStatus ? 'transition_booking_if_status' : 'transition_booking'
+  const result = await supabase.rpc(rpc, {
     p_booking_id: input.bookingId,
     p_actor_id: input.actorId,
+    ...(input.expectedStatus ? { p_expected_status: input.expectedStatus } : {}),
     p_next_status: input.status,
     p_vendor_id: input.vendorId ?? null,
     p_vehicle_id: input.vehicleId ?? null,
     p_driver_id: input.driverId ?? null,
     p_cancellation_reason: input.cancellationReason ?? null,
   })
+  if (!result.error && result.data) {
+    const booking = result.data as { id?: string; reference?: string; status?: string }
+    if (booking.id && booking.reference && booking.status) {
+      notifyDispatchersOfOrderStatus({
+        bookingId: booking.id,
+        reference: booking.reference,
+        status: booking.status,
+      })
+    }
+  }
+  return result
 }

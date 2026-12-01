@@ -17,3 +17,15 @@ export const useAuthStore = create<AuthState>()(persist((set) => ({
   partialize: (state) => ({ user: state.user }),
   onRehydrateStorage: () => (state) => state?.setHasHydrated(true),
 }))
+
+export function updateStoredUserProfile(profile: Pick<AuthUser, 'name' | 'email' | 'phone' | 'phoneVerified'>) {
+  const current = useAuthStore.getState().user
+  if (!current) return
+  useAuthStore.getState().setUser({
+    ...current,
+    name: profile.name,
+    email: profile.email ?? current.email,
+    phone: profile.phone ?? current.phone,
+    phoneVerified: profile.phoneVerified ?? current.phoneVerified,
+  })
+}
