@@ -38,6 +38,10 @@ export const analyticsEventNames = {
   delivered: 'booking.delivered',
 } as const
 
+export function isAnalyticsEventBatchSizeValid(events: unknown) {
+  return !Array.isArray(events) || events.length <= 50
+}
+
 export function summarizeAnalyticsEvents(events: Array<Pick<AnalyticsEvent, 'eventName' | 'properties'> & { createdAt?: string }>) {
   const byEvent: Record<string, number> = {}
   for (const event of events) byEvent[event.eventName] = (byEvent[event.eventName] ?? 0) + 1

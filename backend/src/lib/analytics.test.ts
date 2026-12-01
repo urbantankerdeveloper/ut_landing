@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { analyticsEventSchema, summarizeAnalyticsEvents } from './analytics.js'
+import { analyticsEventSchema, isAnalyticsEventBatchSizeValid, summarizeAnalyticsEvents } from './analytics.js'
 
 describe('analytics events', () => {
+  it('rejects analytics batches larger than 50 events', () => {
+    expect(isAnalyticsEventBatchSizeValid(Array.from({ length: 50 }, () => ({})))).toBe(true)
+    expect(isAnalyticsEventBatchSizeValid(Array.from({ length: 51 }, () => ({})))).toBe(false)
+  })
   it('accepts bounded privacy-safe event properties', () => {
     const parsed = analyticsEventSchema.safeParse({
       eventName: 'booking.created',

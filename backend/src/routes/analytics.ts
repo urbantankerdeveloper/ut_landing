@@ -2,7 +2,7 @@ import { Router } from 'express'
 import express from 'express'
 import { requireAuth, requireRole } from '../middleware/auth.js'
 import { supabase } from '../supabase.js'
-import { analyticsEventSchema, summarizeAnalyticsEvents } from '../lib/analytics.js'
+import { analyticsEventSchema, isAnalyticsEventBatchSizeValid, summarizeAnalyticsEvents } from '../lib/analytics.js'
 import { config } from '../config.js'
 import rateLimit from 'express-rate-limit'
 import { limiterStore } from '../services/scaling.js'
@@ -13,6 +13,7 @@ const analyticsEventLimit = rateLimit({ windowMs: 60 * 1000, limit: 60, standard
 
 router.post('/events', analyticsEventLimit, async (request, response) => {
   const body = request.body as { events?: unknown; eventName?: unknown }
+  if (!isAnalyticsEventBatchSizeValid(body.events)) return response.status(400).json({ error: 'Invalid analytics event' })
   const candidates = Array.isArray(body.events) ? body.events : [body]
   const parsed = candidates.map((candidate) => analyticsEventSchema.safeParse(candidate))
   if (parsed.length === 0 || parsed.some((result) => !result.success)) return response.status(400).json({ error: 'Invalid analytics event' })
