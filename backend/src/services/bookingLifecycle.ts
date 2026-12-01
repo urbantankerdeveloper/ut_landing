@@ -13,7 +13,14 @@ const allowedTransitions: Record<BookingStatus, BookingStatus[]> = {
   cancelled: [],
 }
 
-export function isBookingTransitionAllowed(current: BookingStatus, next: BookingStatus) {
+export function isBookingTransitionAllowed(
+  current: BookingStatus,
+  next: BookingStatus,
+  actorRole?: 'customer' | 'vendor' | 'dispatcher' | 'admin',
+) {
+  if (current === 'cancelled' && next === 'vendor_assigned') {
+    return actorRole === 'admin' || actorRole === 'dispatcher'
+  }
   return allowedTransitions[current].includes(next)
 }
 
