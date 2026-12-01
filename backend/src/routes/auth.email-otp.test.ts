@@ -341,6 +341,17 @@ describe.each(['/refresh', '/mobile-refresh'])('%s admin access approval', (path
 describe('POST /signup', () => {
   const body = { email: 'new@example.com', password: 'longenough1', name: 'New User', phone: PHONE }
 
+  it('rejects public self-registration as admin', async () => {
+    config.ADMIN_REGISTRATION_KEY = 'known-admin-key'
+    const response = await request(buildApp()).post('/signup').send({
+      ...body,
+      role: 'admin',
+      adminKey: 'wrong-key',
+    })
+    expect(response.status).toBe(403)
+    expect(mocks.createUser).not.toHaveBeenCalled()
+  })
+
   it('creates an unconfirmed account and sends the email code, with the phone code skipped when SMS is off', async () => {
     const response = await request(buildApp()).post('/signup').send(body)
     expect(response.status).toBe(201)

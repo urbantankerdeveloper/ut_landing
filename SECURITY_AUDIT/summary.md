@@ -8,14 +8,14 @@ Phase 0 (recon and threat model) is complete. No exploit or fix has been claimed
 
 | Severity | Count |
 |---|---:|
-| Critical | 0 |
+| Critical | 1 |
 | High | 0 |
-| Medium | 1 |
+| Medium | 2 |
 | Low | 1 |
 | High | 2 |
 | Info | 0 |
 | Open | 0 |
-| Fixed | 4 |
+| Fixed | 6 |
 
 ## Phase 1 notes
 
@@ -37,3 +37,8 @@ Phase 0 (recon and threat model) is complete. No exploit or fix has been claimed
 - Signup phone challenges are bound to the created account.
 - JWT local verification now requires issuer, audience and standard claims.
 - Refresh cookies are HttpOnly; mobile refresh tokens are returned only for the exact `mobile` platform header.
+
+## Phase 3 notes
+
+- Public admin signup now requires the server-only `ADMIN_REGISTRATION_KEY`.
+- Admin notification updates are scoped to the authenticated recipient.

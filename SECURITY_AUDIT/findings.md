@@ -41,3 +41,23 @@ This file records confirmed and open findings. No production testing or exploita
 - **Impact:** JWT confusion or weak claim validation could broaden authenticated access.
 - **Exact fix:** Configure `jose.jwtVerify` with Supabase's exact issuer and `authenticated` audience, and require the security claims.
 - **Status:** Fixed and covered by `auth.test.ts`.
+
+## FND-P3-001 - Public signup could self-promote to admin
+
+- **Severity:** Critical
+- **Affected files:** [`auth.ts`](/D:/urban\ut_landing\backend\src\routes\auth.ts:1378)
+- **Exploit:** Send `role: "admin"` in `POST /api/auth/signup`. The route previously created the auth and profile records with that role without checking `ADMIN_REGISTRATION_KEY`.
+- **Safe PoC:** Regression sends wrong/missing admin key and expects `403`; no auth user is created.
+- **Impact:** Immediate administrator account creation could expose every admin endpoint and sensitive customer/vendor data.
+- **Exact fix:** Require an exact timing-safe match against server-only `ADMIN_REGISTRATION_KEY` for admin role creation, and copy only the server-selected role into auth app metadata.
+- **Status:** Fixed and covered by `auth.auth.test.ts` and `auth.email-otp.test.ts`.
+
+## FND-P3-002 - Admin notification read mutation lacked recipient ownership
+
+- **Severity:** Medium
+- **Affected files:** [`adminExtended.ts`](/D:/urban\ut_landing\backend\src\routes\adminExtended.ts:112)
+- **Exploit:** An admin could change a notification's `read_at` state by guessing or obtaining another notification ID.
+- **Safe PoC:** Route now scopes `.eq('recipient_id', request.authUser.id)` and returns `404` when no owned notification exists.
+- **Impact:** Cross-account notification-state tampering.
+- **Exact fix:** Add recipient ownership to the update predicate and reject missing owned rows.
+- **Status:** Fixed in code.

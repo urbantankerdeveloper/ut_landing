@@ -78,6 +78,13 @@ export function escapeIlike(value: string) {
 export function passwordWithinBcryptLimit(value: string) {
   return Buffer.byteLength(value, 'utf8') <= bcryptPasswordMaxBytes
 }
+export function adminRegistrationKeyMatches(candidate: string | undefined) {
+  if (!candidate || !config.ADMIN_REGISTRATION_KEY) return false
+  const candidateBuffer = Buffer.from(candidate)
+  const configuredBuffer = Buffer.from(config.ADMIN_REGISTRATION_KEY)
+  return candidateBuffer.length === configuredBuffer.length
+    && crypto.timingSafeEqual(candidateBuffer, configuredBuffer)
+}
 export function hashMpinForUser(userId: string, pin: string) {
   return crypto.createHmac('sha256', config.OTP_HMAC_SECRET)
     .update(`urban-tanker:mpin:v1:${userId}:${pin}`)
@@ -1389,6 +1396,9 @@ router.post('/signup', signupLimit, signupEmailLimit, async (request, response) 
   }).safeParse(request.body)
   if (!parsed.success) return response.status(400).json({ error: 'Invalid registration', details: parsed.error.flatten() })
   const role = parsed.data.role ?? 'customer'
+  if (role === 'admin' && !adminRegistrationKeyMatches(parsed.data.adminKey)) {
+    return response.status(403).json({ error: 'A valid admin registration key is required.' })
+  }
   if ((parsed.data.latitude === undefined) !== (parsed.data.longitude === undefined)) return response.status(400).json({ error: 'Latitude and longitude must be provided together.' })
   if (role === 'vendor' && (!parsed.data.businessName || !parsed.data.serviceZone)) return response.status(400).json({ error: 'Enter your business name and service zone to create a vendor account.' })
   const selfie = parsed.data.selfieJpegBase64 === undefined ? null : decodeSelfieJpeg(parsed.data.selfieJpegBase64)
@@ -1407,6 +1417,7 @@ router.post('/signup', signupLimit, signupEmailLimit, async (request, response) 
     password: parsed.data.password,
     email_confirm: false,
     user_metadata: { full_name: parsed.data.name, role, username },
+    app_metadata: { role },
   })
   if (error || !created.user) {
     logFailure('signup.user_create_failed', response.locals.requestId, error?.message)
