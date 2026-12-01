@@ -16,10 +16,7 @@ import { listWindow, sendList, type ListWindow } from '../lib/listParams.js'
 import { config } from '../config.js'
 import { createInvoiceIfEligible } from '../services/invoices.js'
 import { getCachedVendorId } from '../services/authCache.js'
-<<<<<<< HEAD
-=======
 import { emitParentOrderUpdate } from '../services/multiServiceOrderUpdates.js'
->>>>>>> main
 const exactCount = (range: ListWindow) => (range.mode === 'paged' ? { count: 'exact' as const } : undefined)
 const optionalCoordinateFields = {
   latitude: z.number().finite().min(-90).max(90).optional(),
