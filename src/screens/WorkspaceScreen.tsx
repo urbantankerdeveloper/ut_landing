@@ -17,6 +17,7 @@ import { realtimeContent } from '../content/realtime'
 import { useRealtimeNotificationStore } from '../stores/realtimeNotificationStore'
 import { useVendorOrderRequestStore } from '../stores/vendorOrderRequestStore'
 import { AdminRoleSwitcher } from '../components/AdminRoleSwitcher'
+import { adminRoleFeaturesApi } from '../api/adminRoleFeatures'
 const WorkspaceContent = lazyWithRetry(() => import('./WorkspaceContent').then(({ WorkspaceContent: content }) => ({ default: content })))
 const profileMenuEnabled = import.meta.env.VITE_PROFILE_MENU_ENABLED === 'true'
 
@@ -46,8 +47,7 @@ const roleData: Record<WorkspaceRole, RoleData> = {
 }
 
 export default function WorkspaceScreen() {
-  const { activeRole } = useAppNavigation()
-  const { navigate } = useAppNavigation()
+  const { activeRole, navigate, openWorkspace } = useAppNavigation()
   useVendorOfflineSync(activeRole === 'vendor')
   const user = useAuthStore((state) => state.user)
   const signOut = useAuthStore((state) => state.signOut)
@@ -97,6 +97,16 @@ export default function WorkspaceScreen() {
     selectItem(screen === 'home' ? 'overview' : screen)
   }, [navigate, selectItem])
   const logout = async () => {
+    if (useAuthStore.getState().switched) {
+      try {
+        const result = await adminRoleFeaturesApi.switchStop()
+        useAuthStore.getState().stopSwitchedSession()
+        useAuthStore.getState().setAccessToken(result.accessToken)
+        openWorkspace('admin', { replace: true })
+      } catch {
+        // The logout endpoint also revokes the active role-view session.
+      }
+    }
     await authApi.logout().catch(() => undefined)
     queryClient.clear()
     clearOfflineQueue()

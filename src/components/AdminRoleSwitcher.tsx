@@ -87,20 +87,22 @@ export function AdminRoleSwitcher({ onNotice }: { onNotice: (message: string) =>
           <span>{role[0].toUpperCase() + role.slice(1)}</span><small>Open read-only view</small>
         </button>)}
       </div> : <>
-        <p className="auth-intro">Verify your identity to continue.</p>
-        <label>Method
-          <select value={method} onChange={(event) => setMethod(event.target.value as 'password' | 'mpin')}>
-            <option value="password">Password</option>
-            <option value="mpin">MPIN</option>
-          </select>
-        </label>
-        <label>{method === 'password' ? 'Password' : 'MPIN'}
-          <input type={method === 'password' ? 'password' : 'password'} inputMode={method === 'mpin' ? 'numeric' : 'text'} value={credential} onChange={(event) => setCredential(event.target.value)} autoComplete={method === 'password' ? 'current-password' : 'off'} />
-        </label>
-        {error && <p role="alert" className="form-error">{error}</p>}
-        <div className="modal-actions">
-          <button className="button button-quiet" type="button" onClick={() => setTargetRole(null)} disabled={busy}>Back</button>
-          <button className="button button-primary" type="button" onClick={() => void startSwitch()} disabled={busy || !credential}>Continue</button>
+        <div className="role-switch-reauth-form">
+          <p className="auth-intro">Verify your identity to continue.</p>
+          <label className="role-switch-field" htmlFor="role-switch-method">Verification method
+            <select id="role-switch-method" className="role-switch-control" value={method} onChange={(event) => setMethod(event.target.value as 'password' | 'mpin')}>
+              <option value="password">Password</option>
+              <option value="mpin">MPIN</option>
+            </select>
+          </label>
+          <label className="role-switch-field" htmlFor="role-switch-credential">{method === 'password' ? 'Password' : 'MPIN'}
+            <input id="role-switch-credential" className="role-switch-control" type="password" inputMode={method === 'mpin' ? 'numeric' : 'text'} value={credential} onChange={(event) => setCredential(event.target.value)} autoComplete={method === 'password' ? 'current-password' : 'off'} />
+          </label>
+          {error && <p role="alert" className="form-error">{error}</p>}
+          <div className="modal-actions">
+            <button className="button button-quiet" type="button" onClick={() => setTargetRole(null)} disabled={busy}>Back</button>
+            <button className="button button-primary" type="button" onClick={() => void startSwitch()} disabled={busy || !credential}>Continue</button>
+          </div>
         </div>
       </>}
     </Modal>}

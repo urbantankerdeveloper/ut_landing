@@ -1731,10 +1731,8 @@ router.delete('/mpin', requireAuth, async (request, response) => {
 router.post('/logout', async (request, response) => {
   if (!originAllowed(request)) return response.status(403).json({ error: 'Request origin is not allowed.' })
   let accessToken = bearerToken(request)
-  let roleFeatureToken = false
   let userId: string | undefined
   if (accessToken && isRoleFeatureToken(accessToken)) {
-    roleFeatureToken = true
     try {
       userId = (await resolveRoleFeatureAccessToken(accessToken))?.adminId
     } catch (error) {
@@ -1769,7 +1767,7 @@ router.post('/logout', async (request, response) => {
       return response.status(503).json({ error: 'Sign-out could not be completed. Please try again.' })
     }
   }
-  if (accessToken && !roleFeatureToken) {
+  if (accessToken) {
     const { error } = await authSupabase.auth.admin.signOut(accessToken, 'global').catch((signOutError: unknown) => ({ error: { message: signOutError instanceof Error ? signOutError.message : 'unknown' } }))
     if (error) {
       logFailure('auth.logout_failed', response.locals.requestId, error.message)
