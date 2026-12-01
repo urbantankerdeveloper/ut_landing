@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { config } from '../config.js'
 import { failure, databaseFailure } from '../lib/httpErrors.js'
 import { logger } from '../lib/logger.js'
+import { emitParentOrderUpdate } from '../services/multiServiceOrderUpdates.js'
 import express from 'express'
 import { requireAuth, requireRole } from '../middleware/auth.js'
 import { supabase } from '../supabase.js'
@@ -318,15 +319,6 @@ async function loadCustomerOrder(orderId: string, customerId: string) {
     },
     error: null,
   }
-}
-
-async function emitParentOrderUpdate(orderId: string) {
-  const { data, error } = await supabase.from('orders').select('customer_id,status').eq('id', orderId).maybeSingle()
-  if (error) {
-    logger.warn('multi_service.realtime_order_lookup_failed', { orderId, error: error.message })
-    return
-  }
-  if (data?.customer_id) emitRealtimeToUser(data.customer_id, 'multi_service.order.updated', { orderId, status: data.status })
 }
 
 const legacyRouterAuth = (request: express.Request, response: express.Response, next: express.NextFunction) => config.featureFlags.AUTH_MOUNT_ONCE ? next() : requireAuth(request, response, next)

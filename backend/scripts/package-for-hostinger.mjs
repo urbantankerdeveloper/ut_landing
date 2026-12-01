@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 const backendDirectory = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const distDirectory = resolve(backendDirectory, 'dist')
-const archivePath = resolve(backendDirectory, 'hostinger-upload.zip')
+const archivePath = resolve(process.env.HOSTINGER_ARCHIVE_PATH ?? join(backendDirectory, 'hostinger-upload.zip'))
 const packageJsonPath = resolve(backendDirectory, 'package.json')
 const packageLockPath = resolve(backendDirectory, 'package-lock.json')
 
@@ -67,6 +67,10 @@ try {
   copyFileSync(packageLockPath, join(stageDirectory, 'package-lock.json'))
   writeFileSync(join(stageDirectory, '.npmrc'), 'omit=dev\n')
   cpSync(distDirectory, join(stageDirectory, 'dist'), { recursive: true, filter: shouldIncludeDistPath })
+  const migrationsDirectory = join(backendDirectory, 'supabase', 'migrations')
+  if (existsSync(migrationsDirectory)) {
+    cpSync(migrationsDirectory, join(stageDirectory, 'supabase', 'migrations'), { recursive: true })
+  }
   writeFileSync(join(stageDirectory, 'dist', 'server.cjs'), "import('./server.js').catch(err => { console.error('Backend startup failed:', err); process.exit(1) })\n")
   for (const requiredPath of ['package.json', 'package-lock.json', 'dist/server.cjs']) {
     if (!existsSync(join(stageDirectory, requiredPath))) {

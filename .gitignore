@@ -185,6 +185,7 @@ IMPLEMENTATION_BACKLOG.md
 !docs/DEPLOYMENT_NOTES.md
 !docs/api-migration.md
 !backend/scripts/bench/README.md
+!backend/supabase/migrations/README.md
 /backend/hostinger-upload.zip
 scripts/image-originals/
 !docs/landing-motion.md

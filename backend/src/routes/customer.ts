@@ -11,6 +11,7 @@ import { emitRealtimeToUser, emitRealtimeToVendor } from '../services/realtime.j
 import { sendPushNotification } from '../services/pushNotifications.js'
 import { isJpeg, selfieBucket, selfieMaxBytes, selfieObjectPath } from '../services/selfie.js'
 import { notifyCustomerOfBooking } from '../services/bookingNotifications.js'
+import { notifyDispatchersOfNewOrder } from '../services/dispatcherNotifications.js'
 import { config } from '../config.js'
 import { getManualAssignmentModeEnabled } from '../services/manualAssignmentMode.js'
 import { toE164IndianMobile } from '../lib/phone.js'
@@ -375,6 +376,9 @@ async function createBookingAndNotifications(input: {
   const result = data as { booking: CreatedBooking; created: boolean }
   if (result?.booking?.id) await saveBookingNotificationEmail(input.customerId, [result.booking.id], input.notificationEmail)
   if (result?.booking?.id) notifyNearbyVendors(input.vendors, result.booking, result.created)
+  if (result?.booking?.id && result.created) {
+    notifyDispatchersOfNewOrder({ bookingId: result.booking.id, reference: result.booking.reference })
+  }
   const sendTrackingConfirmation = input.sendTrackingConfirmation
     ?? input.booking.payment_method !== 'gateway'
   if (result?.booking?.id && sendTrackingConfirmation) {
@@ -422,6 +426,13 @@ async function createMultiServiceBookings(input: {
   }
   await saveBookingNotificationEmail(input.customerId, result.bookings.map((booking) => booking.id), input.notificationEmail)
   for (const booking of result.bookings) notifyNearbyVendors(input.vendors, booking, result.created)
+  if (result.created) {
+    const firstBooking = result.bookings[0]!
+    notifyDispatchersOfNewOrder({
+      bookingId: firstBooking.id,
+      reference: firstBooking.order_group_reference ?? firstBooking.reference,
+    })
+  }
   const customerPhone = input.data.phone ? toE164IndianMobile(input.data.phone) : null
   if (input.data.paymentMethod !== 'gateway') {
     void notifyCustomerOfBooking(customerPhone, result.bookings[0]!.id, input.groupReference)

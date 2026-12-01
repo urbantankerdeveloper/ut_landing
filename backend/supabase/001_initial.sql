@@ -248,6 +248,50 @@ $$;
 revoke all on function public.transition_booking(uuid, uuid, public.booking_status, uuid, uuid, uuid, text) from public, anon, authenticated;
 grant execute on function public.transition_booking(uuid, uuid, public.booking_status, uuid, uuid, uuid, text) to service_role;
 
+create or replace function public.transition_booking_if_status(
+  p_booking_id uuid,
+  p_actor_id uuid,
+  p_expected_status public.booking_status,
+  p_next_status public.booking_status,
+  p_vendor_id uuid default null,
+  p_vehicle_id uuid default null,
+  p_driver_id uuid default null,
+  p_cancellation_reason text default null
+) returns public.bookings
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  current_status public.booking_status;
+begin
+  select status into current_status
+  from public.bookings
+  where id = p_booking_id
+  for update;
+
+  if not found then
+    raise exception 'BOOKING_NOT_FOUND';
+  end if;
+
+  if current_status is distinct from p_expected_status then
+    raise exception 'OFFLINE_STATUS_CONFLICT:%', current_status;
+  end if;
+
+  return public.transition_booking(
+    p_booking_id,
+    p_actor_id,
+    p_next_status,
+    p_vendor_id,
+    p_vehicle_id,
+    p_driver_id,
+    p_cancellation_reason
+  );
+end;
+$$;
+
+revoke all on function public.transition_booking_if_status(uuid, uuid, public.booking_status, public.booking_status, uuid, uuid, uuid, text) from public, anon, authenticated;
+grant execute on function public.transition_booking_if_status(uuid, uuid, public.booking_status, public.booking_status, uuid, uuid, uuid, text) to service_role;
 
 -- ===== Consolidated from 005_memberships.sql =====
 
@@ -2887,6 +2931,43 @@ begin
   v_order_status := public.refresh_multi_service_order_status(v_f.order_id);
   return jsonb_build_object('updated',true,'orderId',v_f.order_id,'status',v_order_status);
 end $$;
+
+create or replace function public.transition_multi_service_fulfilment_if_status(
+  p_fulfilment_id uuid,
+  p_vendor_id uuid,
+  p_expected_status text,
+  p_next_status text
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  current_fulfilment public.order_fulfilments%rowtype;
+begin
+  select * into current_fulfilment
+  from public.order_fulfilments
+  where id = p_fulfilment_id
+  for update;
+
+  if not found or current_fulfilment.vendor_id <> p_vendor_id then
+    return jsonb_build_object('updated', false, 'reason', 'not_found');
+  end if;
+
+  if current_fulfilment.status is distinct from p_expected_status then
+    return jsonb_build_object('updated', false, 'reason', 'status_conflict');
+  end if;
+
+  return public.transition_multi_service_fulfilment(
+    p_fulfilment_id,
+    p_vendor_id,
+    p_next_status
+  );
+end;
+$$;
+
+revoke all on function public.transition_multi_service_fulfilment_if_status(uuid, uuid, text, text) from public, anon, authenticated;
+grant execute on function public.transition_multi_service_fulfilment_if_status(uuid, uuid, text, text) to service_role;
 
 create or replace function public.drop_multi_service_fulfilment(p_fulfilment_id uuid, p_vendor_id uuid)
 returns jsonb language plpgsql security definer set search_path = public as $$

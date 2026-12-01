@@ -40,7 +40,21 @@ Before starting, set `VITE_API_BASE_URL=http://127.0.0.1:8080` in the ignored ro
 
 The canonical install, including security hardening, is `backend/supabase/001_initial.sql`. `npm run db:reset` in `backend/` applies it by dropping and recreating the `public` schema; application data is deleted, while Supabase-managed authentication data is preserved. Use it only for a disposable/test database. The reset script requires `NODE_ENV=test`, an explicitly allowed project ref, and `CONFIRM_DATABASE_RESET=URBAN_TANKER_RESET`.
 
-There is no incremental database update command. Do not run the reset against an existing database whose data must be retained.
+Incremental SQL migrations live in `backend/supabase/migrations/` and are
+applied with `npm run build --prefix backend` followed by
+`npm run db:migrate --prefix backend`. The command serializes
+runs, applies each migration transactionally, and rejects changed or missing
+applied files. Take and verify a production backup before applying migrations;
+the first migration must be reviewed against the live schema because the
+runner does not baseline existing databases. The reset script is still only
+for disposable/test databases.
+
+Dispatcher users have a dedicated `/api/dispatcher/notifications` inbox;
+new booking creation and booking status changes produce dispatcher inbox and
+OneSignal events. Vendor route-status replay is restricted to `en_route` and
+`arrived` changes and requires the atomic status-precondition functions in
+migration `002_transition_booking_expected_status.sql`. Review the live schema
+and verified backup before applying it.
 
 ## Production deployment
 
@@ -58,17 +72,25 @@ The frontend is served by Hostinger from `public_html`, and the backend API is a
 
 - Deploy the backend package described in [Hostinger deploy](#hostinger-deploy). Health check: `GET /health` (process) and `GET /health/ready` (database).
 - Set `FRONTEND_ORIGIN=https://www.urbantanker.in` and include the apex website origin `https://urbantanker.in` in `CORS_ORIGINS`. `FRONTEND_ORIGIN` is also used to generate public tracking links, so keep it on the website domain, not the API host.
-- Enter production secrets in hPanel only; never commit them. The Render blueprint and manual-deploy workflow remain available as legacy rollback infrastructure.
+- Enter production secrets in hPanel only; never commit them. The Render blueprint remains available as legacy rollback infrastructure.
 - The server refuses to start in production when `FRONTEND_ORIGIN` is not HTTPS, when `USE_DEFAULT_VERIFICATION_CODE` is `true`, or when `SUPABASE_DB_URL` is set without `DB_SSL_CA`. Get the CA certificate from the Supabase dashboard and paste it into `DB_SSL_CA` with `\n` for line breaks.
 - The refresh cookie is `SameSite=None; Secure` in production so it works across the website and API subdomain.
 - Scale out only when load needs it. Each API instance must set the same `REDIS_URL`, which shares Socket.io rooms and rate limits across instances. Without it the API runs as one instance, and the server logs a `scaling.single_instance` warning in production. Background sweeps are guarded by a database advisory lock, so they run on one instance per cycle.
 - Socket.io clients fall back to HTTP long-polling, and polling needs sticky sessions at the load balancer. Either enable sticky sessions, or set the client to WebSocket-only transport before running more than one instance.
 - Node 22 is pinned in `.nvmrc`, `engines`, and the deployment configuration.
 - CI (`.github/workflows/ci.yml`) runs lint, tests, both builds, and a high-severity production audit for both packages.
+- The manual deploy workflow uploads the frontend to Hostinger. Its backend option builds a `hostinger-backend-package` artifact; download and install it through hPanel using the Hostinger steps below. It does not claim to deploy or restart the live API automatically.
+- For mobile push, configure `ONESIGNAL_APP_ID` and `ONESIGNAL_REST_API_KEY` in Hostinger hPanel, add the app ID as the `ONESIGNAL_APP_ID` GitHub Actions secret for Android builds, and complete Android/iOS credential setup in OneSignal before testing on devices.
+- After installing the backend and restarting it in hPanel, verify `https://api.urbantanker.in/health/ready` reports `"ok": true` and `"database": "ready"`, then smoke-test sign-in, booking, payment verification, and notifications.
 
 ## Hostinger deploy
 
-The backend can run as a Node.js application on Hostinger LiteSpeed. Create the upload archive from the repository root with `npm run package:hostinger --prefix backend`; it contains `package.json`, `package-lock.json`, and `dist/` at the archive root.
+The backend runs as a Node.js application on Hostinger LiteSpeed. The manual
+deploy workflow creates a `hostinger-backend-package` artifact containing
+`package.json`, `package-lock.json`, `dist/`, and incremental migrations.
+Download and extract the artifact with the files at the application root. You
+can also create the same archive locally with
+`npm run package:hostinger --prefix backend`.
 
 In hPanel, configure the Node.js application to use Node 22, set its application root to the extracted package directory, and set **Entry file** to `dist/server.cjs`. Install production dependencies from that directory with:
 
@@ -77,6 +99,11 @@ npm ci --omit=dev
 ```
 
 Set the backend environment variables in the hPanel application settings. Use `backend/.env.example` as the variable reference, supply production credentials through hPanel only, and do not upload `.env` files or commit secrets. Set the port as required by the hPanel Node.js application environment.
+
+Before switching production traffic, take a database backup, inspect the
+released changes, and apply reviewed migrations from the application root with
+`npm run db:migrate`. This command is separate from application startup and
+must be run only after confirming the target database and backup.
 
 ## Maps
 
@@ -90,11 +117,11 @@ documented in `../urban_tanker_app/README.md`.
 
 ## Customer email confirmation
 
-All application email (registration confirmation, password reset, and notifications) is sent by the backend. Local development defaults to SMTP, so existing Gmail settings continue to work even if a Resend key is present. On Render, set `EMAIL_PROVIDER=resend`, `RESEND_API_KEY`, and a `MAIL_FROM` address on a domain verified with Resend; the HTTPS API avoids relying on direct SMTP. To explicitly use SMTP, set `EMAIL_PROVIDER=smtp`, configure `SMTP_USER` with the Gmail address and `SMTP_PASSWORD` with its Google app password. The defaults are `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=465`, and `SMTP_SECURE=true`; set `MAIL_FROM` only to an address authorized by the configured provider. Add `${FRONTEND_ORIGIN}/login` to the Supabase Auth redirect allow list.
+All application email (registration confirmation, password reset, and notifications) is sent by the backend. Local development defaults to SMTP, so existing Gmail settings continue to work even if a Resend key is present. In Hostinger hPanel, set `EMAIL_PROVIDER=resend`, `RESEND_API_KEY`, and a `MAIL_FROM` address on a domain verified with Resend; the HTTPS API avoids relying on direct SMTP. To explicitly use SMTP, set `EMAIL_PROVIDER=smtp`, configure `SMTP_USER` with the Gmail address and `SMTP_PASSWORD` with its Google app password. The defaults are `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=465`, and `SMTP_SECURE=true`; set `MAIL_FROM` only to an address authorized by the configured provider. Add `${FRONTEND_ORIGIN}/login` to the Supabase Auth redirect allow list.
 
 ## Registration phone OTP
 
-Phone OTP delivery tries the configured Combirds WhatsApp campaign first, then uses MSG91 SMS when the fallback is enabled. For Render, set the relevant Combirds API key, campaign name, and user name, or configure `MSG91_AUTH_KEY` and `MSG91_TEMPLATE_ID_USER_REGISTRATION_OTP`. The `user_registration_otp` row in Supabase `sms_templates` must be active and include the `{{otp}}` placeholder; its stored MSG91 template ID takes precedence over the environment variable.
+Phone OTP delivery tries the configured Combirds WhatsApp campaign first, then uses MSG91 SMS when the fallback is enabled. In Hostinger hPanel, set the relevant Combirds API key, campaign name, and user name, or configure `MSG91_AUTH_KEY` and `MSG91_TEMPLATE_ID_USER_REGISTRATION_OTP`. The `user_registration_otp` row in Supabase `sms_templates` must be active and include the `{{otp}}` placeholder; its stored MSG91 template ID takes precedence over the environment variable.
 
 ## Booking phone verification fallback
 
