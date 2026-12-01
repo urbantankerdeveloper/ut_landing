@@ -7,6 +7,12 @@ const deployDir = fileURLToPath(new URL('../dist/', import.meta.url))
 const forbidden = [
   { label: 'React DevTools banner (development build)', pattern: /Download the React DevTools/ },
   { label: 'absolute Windows path (D:/...)', pattern: /(?<![A-Za-z0-9])[A-Za-z]:\/(?!\/)[\w.~-]+\// },
+  { label: 'Supabase service-role key', pattern: /SUPABASE_(?:SERVICE_ROLE_KEY|SECRET_KEY)\s*[=:]/i },
+  { label: 'Razorpay secret', pattern: /RAZORPAY_(?:KEY_SECRET|WEBHOOK_SECRET)\s*[=:]/i },
+  { label: 'JWT signing secret', pattern: /(?:JWT_SECRET|OTP_HMAC_SECRET)\s*[=:]/i },
+  { label: 'SMTP or email provider secret', pattern: /(?:SMTP_PASSWORD|RESEND_API_KEY)\s*[=:]/i },
+  { label: 'provider authentication secret', pattern: /(?:TWILIO_AUTH_TOKEN|MSG91_AUTH_KEY|ONESIGNAL_REST_API_KEY)\s*[=:]/i },
+  { label: 'private key material', pattern: /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/ },
 ]
 
 const assetNames = await readdir(assetsDir).catch(() => [])
