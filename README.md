@@ -58,6 +58,22 @@ and verified backup before applying it.
 
 ## Production deployment
 
+### Admin role feature flags
+
+The shared `GET /api/config/flags` endpoint is the source of truth for both
+clients. `adminRoleSwitcher` (view-as) and `adminRoleManagement` (permanent role
+changes) default to `false`; they can be overridden in the backend
+`FEATURE_FLAGS_JSON`, for example:
+
+```env
+FEATURE_FLAGS_JSON={"adminRoleSwitcher":false,"adminRoleManagement":false}
+```
+
+Keep both flags off until the corresponding backend authorization, re-auth,
+transaction, audit, and client flows are deployed and verified. Client-side
+visibility is not authorization. Do not enable either flag in production based
+only on the availability of the flag keys.
+
 The frontend is served by Hostinger from `public_html`, and the backend API is available at `https://api.urbantanker.in`. Both web and Flutter clients use this API origin by default; their configuration supports switching back to Render if rollback is needed.
 
 **Frontend (Hostinger, `public_html`)**

@@ -17,6 +17,8 @@ describe('parseFeatureFlags', () => {
       area_availability_enabled: false,
       partner_application_otp_enabled: false,
       admin_approval_required_enabled: false,
+      adminRoleSwitcher: false,
+      adminRoleManagement: false,
       address_geocoding_enabled: false,
       invoice_generation_enabled: false,
       wallet_enabled: false,

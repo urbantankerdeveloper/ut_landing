@@ -14,6 +14,8 @@ const featureFlagNames = [
   'area_availability_enabled',
   'partner_application_otp_enabled',
   'admin_approval_required_enabled',
+  'adminRoleSwitcher',
+  'adminRoleManagement',
   'address_geocoding_enabled',
   'invoice_generation_enabled',
   'wallet_enabled',

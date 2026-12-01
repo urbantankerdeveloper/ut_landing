@@ -5,6 +5,12 @@ describe('resolveFeatureFlags', () => {
   it('uses the documented defaults and applies boolean overrides', () => {
     expect(resolveFeatureFlags()).toEqual(defaultFeatureFlags)
     expect(defaultFeatureFlags.admin_approval_required_enabled).toBe(false)
+    expect(defaultFeatureFlags.adminRoleSwitcher).toBe(false)
+    expect(defaultFeatureFlags.adminRoleManagement).toBe(false)
+    expect(resolveFeatureFlags('{"adminRoleSwitcher":true,"adminRoleManagement":true}')).toMatchObject({
+      adminRoleSwitcher: true,
+      adminRoleManagement: true,
+    })
     expect(resolveFeatureFlags('{"duplicate_phone_check_enabled":false}')).toEqual({
       ...defaultFeatureFlags,
       duplicate_phone_check_enabled: false,
@@ -29,5 +35,6 @@ describe('resolveFeatureFlags', () => {
     expect(() => resolveFeatureFlags('{')).toThrow('valid JSON')
     expect(() => resolveFeatureFlags('{"unknown_flag":true}')).toThrow('unknown flag')
     expect(() => resolveFeatureFlags('{"wallet_enabled":"false"}')).toThrow('non-boolean')
+    expect(() => resolveFeatureFlags('{"adminRoleSwitcher":"true"}')).toThrow('non-boolean')
   })
 })
