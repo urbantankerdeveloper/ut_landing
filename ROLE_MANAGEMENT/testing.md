@@ -13,7 +13,7 @@
 | Web | Switcher/banner, role-change preview/confirmation/history/errors | Implemented; component-level interaction tests remain |
 | Flutter | Shared config endpoint returns both flag keys | Passed (1 contract test) |
 | Flutter | Full analysis and test suite | Passed (`flutter analyze`; 370 passed, 5 skipped) |
-| Flutter | Switcher/banner, role-change preview/confirmation/history/errors | Not implemented |
+| Flutter | Switcher/banner, role-change preview/confirmation/history/errors | Implemented; widget interaction tests remain |
 | Android | Debug APK build | Passed (`flutter build apk --debug`) |
 | Android | Device/widget parity | Not run |
 | iOS | Device/widget parity | Not run; requires macOS/Xcode |
