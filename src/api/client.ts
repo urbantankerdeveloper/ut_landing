@@ -97,12 +97,18 @@ export async function apiFetch<T>(path: string, init: ApiRequestInit = {}, retry
   const { silent, successMessage, timeoutMs, ...requestInit } = init
   const method = (requestInit.method ?? 'GET').toUpperCase()
   const write = method !== 'GET' ? resolveWriteMessage(method, path) : undefined
+  let phoneVerificationRetryAttempted = false
   try {
     let result: T
     try {
       result = await requestWithRetries<T>(path, requestInit, retry, timeoutMs)
     } catch (error) {
-      if (!(error instanceof ApiError) || error.code !== 'PHONE_NOT_VERIFIED' || path.startsWith('/auth/') || !phoneVerificationHandler) throw error
+      if (phoneVerificationRetryAttempted
+        || !(error instanceof ApiError)
+        || error.code !== 'PHONE_NOT_VERIFIED'
+        || path.startsWith('/auth/')
+        || !phoneVerificationHandler) throw error
+      phoneVerificationRetryAttempted = true
       const verified = await phoneVerificationHandler()
       if (!verified) throw error
       result = await requestWithRetries<T>(path, requestInit, retry, timeoutMs)
