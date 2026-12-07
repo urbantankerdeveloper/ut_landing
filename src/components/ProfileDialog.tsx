@@ -48,30 +48,30 @@ export function ProfileDialog({ user, initialPhotoUrl, onClose }: {
   }, [user])
 
   useEffect(() => {
-    let active = true
-    customerApi.profile().then((profile) => {
-      if (!active) return
+    const controller = new AbortController()
+    customerApi.profile(controller.signal).then((profile) => {
+      if (controller.signal.aborted) return
       setName(profile.name || userRef.current.name)
       setEmail(profile.email || userRef.current.email || '')
       setPhone(profile.phone || userRef.current.phone || '')
     }).catch(() => {
-      if (active) setProfileLoadFailed(true)
+      if (!controller.signal.aborted) setProfileLoadFailed(true)
     }).finally(() => {
-      if (active) setProfileLoading(false)
+      if (!controller.signal.aborted) setProfileLoading(false)
     })
-    return () => { active = false }
+    return () => controller.abort()
   }, [user.id])
 
   useEffect(() => {
-    let active = true
-    authApi.profileSelfie().then(({ url }) => {
-      if (active) setPhotoUrl(url)
+    const controller = new AbortController()
+    authApi.profileSelfie(controller.signal).then(({ url }) => {
+      if (!controller.signal.aborted) setPhotoUrl(url)
     }).catch((requestError: unknown) => {
-      if (!active) return
+      if (controller.signal.aborted) return
       if (requestError instanceof ApiError && requestError.status === 404) return
       setPhotoError(true)
     })
-    return () => { active = false }
+    return () => controller.abort()
   }, [])
 
   useEffect(() => () => {

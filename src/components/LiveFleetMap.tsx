@@ -4,7 +4,7 @@ import { divIcon } from 'leaflet'
 import type { LatLngBoundsExpression, Map as LeafletMap, Marker as LeafletMarker } from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { locationContent } from '../content/location'
-import { loadGoogleMapsApi } from '../utils/googleMapsApi'
+import { loadGoogleMapsApi, subscribeGoogleMapsAuthFailure } from '../utils/googleMapsApi'
 import { calculateBearing, type MapPoint } from '../utils/mapCoordinates'
 import { mapProviderResolver } from '../utils/mapProviderResolver'
 import type { MapProviderResolver } from '../utils/mapProviderResolver'
@@ -60,6 +60,7 @@ function GoogleMapView({ vehicle, destination, trail, onMapClick, resolver }: Ma
   const destinationPoint = useMemo(() => destinationLatitude === undefined || destinationLongitude === undefined ? null : { lat: destinationLatitude, lng: destinationLongitude }, [destinationLatitude, destinationLongitude])
   const containerRef = useRef<HTMLDivElement>(null)
   const [map, setMap] = useState<google.maps.Map | null>(null)
+  const mapRef = useRef<google.maps.Map | null>(null)
   const [hasPanned, setHasPanned] = useState(false)
   const dragListenerRef = useRef<google.maps.MapsEventListener | null>(null)
   const clickListenerRef = useRef<google.maps.MapsEventListener | null>(null)
@@ -84,15 +85,17 @@ function GoogleMapView({ vehicle, destination, trail, onMapClick, resolver }: Ma
 
   useEffect(() => {
     let disposed = false
-    void loadGoogleMapsApi(resolver.apiKey, (reason) => resolver.markUnavailable(reason)).then(() => {
-      if (disposed || !containerRef.current || !resolver.useGoogleMaps) return
+    const container = containerRef.current
+    const unsubscribeAuthFailure = subscribeGoogleMapsAuthFailure((reason) => resolver.markUnavailable(reason))
+    void loadGoogleMapsApi(resolver.apiKey).then(() => {
+      if (disposed || !container || mapRef.current || !resolver.useGoogleMaps) return
       const mapsApi = window.google?.maps
       if (!mapsApi) {
         resolver.markUnavailable(new Error('Google Maps API is unavailable after script load'))
         return
       }
       try {
-        const instance = new mapsApi.Map(containerRef.current, {
+        const instance = new mapsApi.Map(container, {
           center: defaultCenter,
           zoom: 11,
           mapTypeControl: false,
@@ -100,6 +103,7 @@ function GoogleMapView({ vehicle, destination, trail, onMapClick, resolver }: Ma
           fullscreenControl: false,
           clickableIcons: false,
         })
+        mapRef.current = instance
         tilesLoadedListenerRef.current = instance.addListener('tilesloaded', () => {
           if (tileLoadTimeoutRef.current !== null) {
             window.clearTimeout(tileLoadTimeoutRef.current)
@@ -130,17 +134,37 @@ function GoogleMapView({ vehicle, destination, trail, onMapClick, resolver }: Ma
 
     return () => {
       disposed = true
+      unsubscribeAuthFailure()
       if (tileLoadTimeoutRef.current !== null) {
         window.clearTimeout(tileLoadTimeoutRef.current)
         tileLoadTimeoutRef.current = null
       }
       dragListenerRef.current?.remove()
+      dragListenerRef.current = null
       clickListenerRef.current?.remove()
+      clickListenerRef.current = null
       tilesLoadedListenerRef.current?.remove()
       tilesLoadedListenerRef.current = null
       vehicleMarkerRef.current?.setMap(null)
+      vehicleMarkerRef.current = null
       destinationMarkerRef.current?.setMap(null)
+      destinationMarkerRef.current = null
       trailLineRef.current?.setMap(null)
+      trailLineRef.current = null
+      const instance = mapRef.current
+      if (instance) window.google?.maps?.event.clearInstanceListeners(instance)
+      mapRef.current = null
+      vehicleTargetRef.current = null
+      destinationTargetRef.current = null
+      cameraVehicleTargetRef.current = null
+      cameraDestinationTargetRef.current = null
+      displayedVehicleRef.current = null
+      hasFitBoundsRef.current = false
+      hasPannedRef.current = false
+      followVehicleRef.current = true
+      onMapClickRef.current = undefined
+      container?.replaceChildren()
+      setMap(null)
     }
   }, [resolver])
 

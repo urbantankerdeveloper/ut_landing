@@ -9,7 +9,35 @@ import { useRealtimeInvalidation } from './useRealtimeInvalidation'
 export const vendorQueryKeys = { dashboard: ['vendor', 'dashboard'], orders: ['vendor', 'orders'], vehicles: ['vendor', 'vehicles'], drivers: ['vendor', 'drivers'], payouts: ['vendor', 'payouts'], accruedEarnings: ['vendor', 'accrued-earnings'], services: ['vendor', 'services'] } as const
 const liveOptions = { enabled: !demoDataEnabled, staleTime: 30_000 }
 const LOCATION_POST_INTERVAL_MS = 15_000
-export function useVendorOfflineSync(enabled = true) { useEffect(() => { if (!enabled) return; const flush = async () => { const count = await flushMutationQueue((endpoint, init) => apiFetch(endpoint, init), (payload) => vendorApi.registerOfflineMutation(payload)); if (count) window.dispatchEvent(new Event('vendor-queue-flushed')) }; const handleServiceWorkerMessage = (event: MessageEvent) => { if (event.data?.type === 'urban-tanker-sync') void flush() }; window.addEventListener('online', flush); navigator.serviceWorker?.addEventListener('message', handleServiceWorkerMessage); void flush(); return () => { window.removeEventListener('online', flush); navigator.serviceWorker?.removeEventListener('message', handleServiceWorkerMessage) } }, [enabled]) }
+export function useVendorOfflineSync(enabled = true) {
+  useEffect(() => {
+    if (!enabled) return
+    const controller = new AbortController()
+    const flush = async () => {
+      const count = await flushMutationQueue(
+        (endpoint, init) => apiFetch(endpoint, init),
+        (payload, signal) => vendorApi.registerOfflineMutation(payload, signal),
+        controller.signal,
+      )
+      if (count && !controller.signal.aborted) window.dispatchEvent(new Event('vendor-queue-flushed'))
+    }
+    const handleFlushError = (error: unknown) => {
+      if (!controller.signal.aborted) console.warn('Offline changes could not be synchronized.', error)
+    }
+    const handleOnline = () => { void flush().catch(handleFlushError) }
+    const handleServiceWorkerMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'urban-tanker-sync') void flush().catch(handleFlushError)
+    }
+    window.addEventListener('online', handleOnline)
+    navigator.serviceWorker?.addEventListener('message', handleServiceWorkerMessage)
+    void flush().catch(handleFlushError)
+    return () => {
+      controller.abort()
+      window.removeEventListener('online', handleOnline)
+      navigator.serviceWorker?.removeEventListener('message', handleServiceWorkerMessage)
+    }
+  }, [enabled])
+}
 export function useVendorDashboard() { return useQuery({ queryKey: vendorQueryKeys.dashboard, queryFn: vendorApi.dashboard, ...liveOptions }) }
 export function useVendorOrders() { const query = useInfiniteQuery({ queryKey: vendorQueryKeys.orders, initialPageParam: 0, queryFn: ({ pageParam }) => vendorApi.orders(pageParam), getNextPageParam: (lastPage) => lastPage.nextOffset ?? undefined, ...liveOptions }); useRealtimeInvalidation(vendorQueryKeys.orders); return { ...query, data: query.data?.pages.flatMap((page) => page.rows) } }
 export function useVendorVehicles() { const query = useQuery({ queryKey: vendorQueryKeys.vehicles, queryFn: vendorApi.vehicles, ...liveOptions }); useRealtimeInvalidation(vendorQueryKeys.vehicles); return query }
@@ -27,7 +55,7 @@ export function useCreateVendorService() { const queryClient = useQueryClient();
 export function useVendorAttendance() { return useMutation({ mutationFn: async (payload: Parameters<typeof vendorApi.attendance>[0]) => { if (!navigator.onLine) { enqueueMutation({ endpoint: '/vendor/attendance', init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) } }); return undefined }; return vendorApi.attendance(payload) } }) }
 export function useVendorDeliveryVerification() { const queryClient = useQueryClient(); return useMutation({ mutationFn: ({ id, otp, proofPath }: { id: string; otp?: string; proofPath?: string }) => vendorApi.verifyDelivery(id, { otp, proofPath }), onSuccess: () => { void queryClient.invalidateQueries({ queryKey: vendorQueryKeys.orders }); void queryClient.invalidateQueries({ queryKey: vendorQueryKeys.accruedEarnings }) } }) }
 export function useVendorComplaints() { return useQuery({ queryKey: ['vendor', 'complaints'], queryFn: vendorApi.complaints, ...liveOptions }) }
-export function useVendorNotifications() { const query = useQuery({ queryKey: ['vendor', 'notifications'], queryFn: vendorApi.notifications, ...liveOptions }); useRealtimeInvalidation(['vendor', 'notifications']); return query }
+export function useVendorNotifications() { const query = useQuery({ queryKey: ['vendor', 'notifications'], queryFn: ({ signal }) => vendorApi.notifications(signal), ...liveOptions }); useRealtimeInvalidation(['vendor', 'notifications']); return query }
 export function useCreateVendorComplaint() { const queryClient = useQueryClient(); return useMutation({ mutationFn: async (payload: Parameters<typeof vendorApi.createComplaint>[0]) => { if (!navigator.onLine) { enqueueMutation({ endpoint: '/vendor/complaints', init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) } }); return payload as unknown as Awaited<ReturnType<typeof vendorApi.createComplaint>> }; return vendorApi.createComplaint(payload) }, onSuccess: () => queryClient.invalidateQueries({ queryKey: ['vendor', 'complaints'] }) }) }
 export function useResolveVendorComplaint() { const queryClient = useQueryClient(); return useMutation({ mutationFn: ({ id, payload }: { id: string; payload: { status: string; resolution: string } }) => vendorApi.resolveComplaint(id, payload), onSuccess: () => queryClient.invalidateQueries({ queryKey: ['vendor', 'complaints'] }) }) }
 export function useVendorDocuments() { return useQuery({ queryKey: ['vendor', 'documents'], queryFn: vendorApi.documents, ...liveOptions }) }

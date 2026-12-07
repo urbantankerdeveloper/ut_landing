@@ -39,4 +39,12 @@ describe('useRealtimeNotificationStore', () => {
     recordMissed(['n2', 'n3'])
     expect(useRealtimeNotificationStore.getState().unread).toBe(3)
   })
+
+  it('caps the remembered missed notification ids at 500', () => {
+    const ids = Array.from({ length: 501 }, (_, index) => `notification-${index}`)
+    useRealtimeNotificationStore.getState().recordMissed(ids)
+    useRealtimeNotificationStore.getState().recordMissed(['notification-0'])
+
+    expect(useRealtimeNotificationStore.getState().unread).toBe(502)
+  })
 })

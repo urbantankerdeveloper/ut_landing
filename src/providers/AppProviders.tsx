@@ -39,10 +39,11 @@ function useGlobalRealtimeNotices() {
   const hasHydrated = useAuthStore((state) => state.hasHydrated)
   useEffect(() => {
     if (!hasHydrated || !accessToken || (role !== 'customer' && role !== 'vendor')) return
-    return subscribeToRealtime(SOCKET_URL, (message) => {
+    const controller = new AbortController()
+    const unsubscribe = subscribeToRealtime(SOCKET_URL, (message) => {
       if (message.type === SOCKET_RECONNECTED) {
         const since = Number((message.payload as { since?: unknown } | null)?.since)
-        void reconcileMissedNotifications(role, since)
+        void reconcileMissedNotifications(role, since, controller.signal)
         return
       }
       const notice = getRealtimeNotice(role, message)
@@ -54,6 +55,10 @@ function useGlobalRealtimeNotices() {
       else notifyInfo(notice.message)
       if (notice.newOrder) playNewOrderAlert()
     })
+    return () => {
+      controller.abort()
+      unsubscribe()
+    }
   }, [accessToken, hasHydrated, role])
 }
 
@@ -67,10 +72,11 @@ function offerActions(bookingId: string): ToastAction[] {
 
 // Events sent while the socket was down are never delivered, so the unread count is rebuilt from the server's list.
 // apiFetch already reports request failures, so a failed refetch is ignored here.
-async function reconcileMissedNotifications(role: WorkspaceRole, since: number) {
+async function reconcileMissedNotifications(role: WorkspaceRole, since: number, signal: AbortSignal) {
   if (!Number.isFinite(since)) return
   try {
-    const rows = role === 'customer' ? await customerApi.notifications() : await vendorApi.notifications()
+    const rows = role === 'customer' ? await customerApi.notifications(signal) : await vendorApi.notifications(signal)
+    if (signal.aborted) return
     useRealtimeNotificationStore.getState().recordMissed(unreadNotificationIdsSince(rows as { id: string; created_at: string; read_at?: string | null }[], since))
   } catch {
     return
@@ -126,7 +132,7 @@ function RestorePersistedAuth() {
 function RuntimeConfiguration() {
   useQuery({
     queryKey: ['config', 'flags'],
-    queryFn: configApi.featureFlags,
+    queryFn: ({ signal }) => configApi.featureFlags(signal),
     staleTime: 60_000,
     refetchOnWindowFocus: true,
     retry: false,

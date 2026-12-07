@@ -42,4 +42,27 @@ describe('toastStore', () => {
     expect(messages).toContain('Open offer')
     expect(messages).toHaveLength(4)
   })
+
+  it('clears the dismissal timeout when a toast is dismissed', () => {
+    useToastStore.getState().push('info', 'Dismiss me')
+    const [toast] = useToastStore.getState().toasts
+    expect(vi.getTimerCount()).toBe(1)
+
+    useToastStore.getState().dismiss(toast.id)
+
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('prunes old dedupe entries and caps the dedupe map', () => {
+    useToastStore.getState().push('info', 'Repeated notice')
+    vi.advanceTimersByTime(4_001)
+    useToastStore.getState().push('info', 'Repeated notice')
+    expect(useToastStore.getState().toasts.map((toast) => toast.message)).toEqual(['Repeated notice'])
+
+    useToastStore.getState().dismiss(useToastStore.getState().toasts[0].id)
+    for (let index = 0; index < 100; index += 1) useToastStore.getState().push('info', `Unique ${index}`)
+    useToastStore.getState().push('info', 'Repeated notice')
+
+    expect(useToastStore.getState().toasts.at(-1)?.message).toBe('Repeated notice')
+  })
 })

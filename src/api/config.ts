@@ -35,5 +35,5 @@ export function parseFeatureFlags(value: unknown): FeatureFlags {
 }
 
 export const configApi = {
-  featureFlags: async () => parseFeatureFlags(await apiFetch<unknown>('/config/flags')),
+  featureFlags: async (signal?: AbortSignal) => parseFeatureFlags(await apiFetch<unknown>('/config/flags', { signal })),
 }

@@ -29,10 +29,16 @@ const socketHarness = vi.hoisted(() => {
     socket.active = true
     return socket
   })
-  return { handlers, socket, io }
+  return { handlers, socket, io, failNextImport: false }
 })
 
-vi.mock('socket.io-client', () => ({ io: socketHarness.io }))
+vi.mock('socket.io-client', async () => {
+  if (socketHarness.failNextImport) {
+    socketHarness.failNextImport = false
+    throw new Error('test-only import failure')
+  }
+  return { io: socketHarness.io }
+})
 vi.mock('../api/auth', () => ({ authApi: { refresh: vi.fn() } }))
 
 const documentListeners = new Map<string, () => void>()
@@ -61,12 +67,28 @@ describe('browser realtime connection', () => {
     socketHarness.socket.connected = false
     socketHarness.socket.auth = null
     socketHarness.handlers.clear()
+    socketHarness.failNextImport = false
     useAuthStore.setState({ user: null, accessToken: null })
   })
 
   afterEach(() => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('retries a failed Socket.IO dynamic import with backoff', async () => {
+    useAuthStore.getState().setAccessToken('access-token')
+    socketHarness.failNextImport = true
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const client = new VendorRealtimeClient('https://api.example.test', () => {})
+
+    client.connect()
+    await vi.waitFor(() => expect(warning).toHaveBeenCalledWith('Realtime Socket.IO client could not be loaded.'))
+    await vi.waitFor(() => expect(socketHarness.io).toHaveBeenCalledTimes(1), { timeout: 2_000 })
+
+    expect(warning.mock.calls[0]).toEqual(['Realtime Socket.IO client could not be loaded.'])
+    client.disconnect()
   })
 
   it('waits for an access token and defaults to polling without upgrades', async () => {

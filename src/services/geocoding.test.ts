@@ -4,6 +4,7 @@ import { isChennaiDeliveryPoint, lookupDeliveryPoint } from './geocoding'
 vi.mock('../constants/env', () => ({ googleMapsApiKey: 'test-key', googleMapsConfigured: true }))
 vi.mock('../utils/googleMapsApi', () => ({
   loadGoogleMapsApi: vi.fn().mockResolvedValue(undefined),
+  subscribeGoogleMapsAuthFailure: vi.fn(() => vi.fn()),
 }))
 
 describe('lookupDeliveryPoint', () => {

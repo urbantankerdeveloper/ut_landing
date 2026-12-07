@@ -12,6 +12,8 @@ export const SOCKET_RECONNECTED = 'socket.reconnected'
 const HIDDEN_DISCONNECT_DELAY_MS = 120_000
 const MAX_RECONNECTION_ATTEMPTS = 10
 const MAX_RECONNECTION_DELAY_MS = 30_000
+const SOCKET_IMPORT_MAX_ATTEMPTS = 5
+const SOCKET_IMPORT_RETRY_BASE_MS = 500
 const realtimeListeners = new Set<RealtimeListener>()
 const sharedBookingConsumers = new Map<string, number>()
 let sharedInvalidationClient: VendorRealtimeClient | null = null
@@ -106,6 +108,9 @@ export class VendorRealtimeClient {
   private authRefreshInFlight = false
   private authBlocked = false
   private disposed = false
+  private socketImportInFlight = false
+  private socketImportAttempts = 0
+  private socketImportRetryTimer: number | null = null
   private readonly unsubscribeAuth: () => void
 
   constructor(url: string, onMessage: (message: RealtimeMessage) => void) {
@@ -114,6 +119,7 @@ export class VendorRealtimeClient {
     this.unsubscribeAuth = useAuthStore.subscribe((state, previousState) => {
       if (state.accessToken === previousState.accessToken) return
       if (!state.accessToken) {
+        this.clearSocketImportRetry()
         this.socket?.disconnect()
         useRealtimeStore.getState().setConnected(false)
         return
@@ -132,46 +138,83 @@ export class VendorRealtimeClient {
   }
 
   connect() {
-    if (this.socket || this.disposed || this.authBlocked || !useAuthStore.getState().accessToken) return
+    if (this.socket || this.disposed || this.authBlocked || this.socketImportInFlight || this.socketImportRetryTimer !== null || !useAuthStore.getState().accessToken) return
     // Starting offline must not leave the client dead: wait for the browser to come back online.
     if (!navigator.onLine) {
       window.addEventListener('online', this.handleOnline, { once: true })
       return
     }
     window.removeEventListener('online', this.handleOnline)
+    this.socketImportInFlight = true
+    this.socketImportAttempts += 1
     void import('socket.io-client').then(({ io }) => {
-      if (this.socket || this.disposed || this.authBlocked || !useAuthStore.getState().accessToken) return
-      const transports = configuredSocketTransports()
-      const socket = io(this.url, {
-        auth: (callback) => callback({ token: useAuthStore.getState().accessToken }),
-        transports,
-        upgrade: transports.includes('websocket'),
-        reconnection: true,
-        reconnectionAttempts: MAX_RECONNECTION_ATTEMPTS,
-        reconnectionDelayMax: MAX_RECONNECTION_DELAY_MS,
-      })
-      this.socket = socket
-      socket.onAny((type, payload) => this.onMessage({ type, payload }))
-      socket.on('connect', () => {
-        this.authRefreshAttempted = false
-        this.authBlocked = false
-        useRealtimeStore.getState().setConnected(true)
-        this.bookingIds.forEach((bookingId) => socket.emit('booking:join', bookingId))
-        if (this.disconnectedAt !== null) {
-          this.onMessage({ type: SOCKET_RECONNECTED, payload: { since: this.disconnectedAt } })
-          this.disconnectedAt = null
-        }
-      })
-      socket.on('disconnect', () => {
-        this.disconnectedAt = Date.now()
+      this.socketImportInFlight = false
+      if (this.socket || this.disposed || this.authBlocked || !useAuthStore.getState().accessToken) {
+        this.socketImportAttempts = 0
+        return
+      }
+      let transports: SocketTransport[]
+      try {
+        transports = configuredSocketTransports()
+      } catch {
+        this.socketImportAttempts = 0
+        console.error('Realtime socket transport configuration is invalid.')
+        return
+      }
+      try {
+        const socket = io(this.url, {
+          auth: (callback) => callback({ token: useAuthStore.getState().accessToken }),
+          transports,
+          upgrade: transports.includes('websocket'),
+          reconnection: true,
+          reconnectionAttempts: MAX_RECONNECTION_ATTEMPTS,
+          reconnectionDelayMax: MAX_RECONNECTION_DELAY_MS,
+        })
+        this.socket = socket
+        this.socketImportAttempts = 0
+        socket.onAny((type, payload) => this.onMessage({ type, payload }))
+        socket.on('connect', () => {
+          this.authRefreshAttempted = false
+          this.authBlocked = false
+          useRealtimeStore.getState().setConnected(true)
+          this.bookingIds.forEach((bookingId) => socket.emit('booking:join', bookingId))
+          if (this.disconnectedAt !== null) {
+            this.onMessage({ type: SOCKET_RECONNECTED, payload: { since: this.disconnectedAt } })
+            this.disconnectedAt = null
+          }
+        })
+        socket.on('disconnect', () => {
+          this.disconnectedAt = Date.now()
+          useRealtimeStore.getState().setConnected(false)
+        })
+        socket.on('connect_error', (error) => {
+          void this.handleConnectError(socket, error)
+        })
+      } catch {
         useRealtimeStore.getState().setConnected(false)
-      })
-      socket.on('connect_error', (error) => {
-        void this.handleConnectError(socket, error)
-      })
-    }).catch((error) => {
-      if (!this.disposed) console.warn('Realtime Socket.IO client could not be loaded.', error)
+        console.warn('Realtime Socket.IO client could not be initialized.')
+      }
+    }).catch(() => {
+      this.socketImportInFlight = false
+      useRealtimeStore.getState().setConnected(false)
+      if (this.disposed || this.authBlocked || !useAuthStore.getState().accessToken) return
+      console.warn('Realtime Socket.IO client could not be loaded.')
+      if (this.socketImportAttempts >= SOCKET_IMPORT_MAX_ATTEMPTS) {
+        this.socketImportAttempts = 0
+        return
+      }
+      const delay = SOCKET_IMPORT_RETRY_BASE_MS * 2 ** (this.socketImportAttempts - 1)
+      this.socketImportRetryTimer = window.setTimeout(() => {
+        this.socketImportRetryTimer = null
+        this.connect()
+      }, delay)
     })
+  }
+
+  private clearSocketImportRetry() {
+    if (this.socketImportRetryTimer === null) return
+    window.clearTimeout(this.socketImportRetryTimer)
+    this.socketImportRetryTimer = null
   }
 
   private async handleConnectError(socket: Socket, error: Error) {
@@ -217,6 +260,7 @@ export class VendorRealtimeClient {
   disconnect() {
     this.disposed = true
     this.unsubscribeAuth()
+    this.clearSocketImportRetry()
     document.removeEventListener('visibilitychange', this.handleVisibilityChange)
     if (this.hiddenDisconnectTimer !== null) {
       window.clearTimeout(this.hiddenDisconnectTimer)

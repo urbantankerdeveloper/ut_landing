@@ -15,6 +15,7 @@ export function DeliveryLocationChip() {
   const [locationLabel, setLocationLabel] = useState<string>(sessionLocation?.address ?? (supportsGeolocation ? c.location.locating : c.location.defaultLabel))
   const [locationState, setLocationState] = useState<'idle' | 'loading' | 'ready' | 'unavailable'>(sessionLocation ? 'ready' : supportsGeolocation ? 'loading' : 'idle')
   const autoLocationRequestStarted = useRef(Boolean(sessionLocation))
+  const mounted = useRef(false)
 
   const requestLocation = useCallback(() => {
     navigator.geolocation.getCurrentPosition(async ({ coords }) => {
@@ -26,20 +27,31 @@ export function DeliveryLocationChip() {
           geocodingEnabled,
         )
         setSessionLocation({ ...location, address })
-        setLocationLabel(address)
-        setLocationState('ready')
+        if (mounted.current) {
+          setLocationLabel(address)
+          setLocationState('ready')
+        }
       } catch (error) {
         setSessionLocation(location)
-        setLocationLabel(c.location.unableToDetermine)
-        setLocationState('unavailable')
+        if (mounted.current) {
+          setLocationLabel(c.location.unableToDetermine)
+          setLocationState('unavailable')
+        }
         console.warn(JSON.stringify({ event: 'home.location_reverse_geocode_failed', error: error instanceof Error ? error.message : 'Unknown error' }))
       }
     }, () => {
       setSessionLocation(null)
-      setLocationLabel(c.location.unavailable)
-      setLocationState('unavailable')
+      if (mounted.current) {
+        setLocationLabel(c.location.unavailable)
+        setLocationState('unavailable')
+      }
     }, { enableHighAccuracy: false, timeout: 10_000, maximumAge: 60_000 })
   }, [geocodingEnabled, setSessionLocation])
+
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
 
   useEffect(() => {
     if (!supportsGeolocation || sessionLocation || autoLocationRequestStarted.current) return

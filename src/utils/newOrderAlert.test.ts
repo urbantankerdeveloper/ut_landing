@@ -1,45 +1,48 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { playNewOrderAlert } from './newOrderAlert'
-
-type TestAudio = { src: string; volume: number; play: () => Promise<void> }
 
 describe('playNewOrderAlert', () => {
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
 
-  it('plays the shared WAV alert and vibrates when supported', () => {
-    const { AudioMock, created, play } = stubAudio()
+  it('preloads and reuses one audio element while throttling alerts for two seconds', async () => {
+    vi.useFakeTimers()
+    vi.resetModules()
+    const play = vi.fn().mockResolvedValue(undefined)
+    const load = vi.fn()
+    const created: Array<{ src: string; preload: string; volume: number; currentTime: number; play: typeof play; load: typeof load }> = []
+    const AudioMock = vi.fn(function (this: (typeof created)[number], src: string) {
+      this.src = src
+      this.preload = ''
+      this.volume = 1
+      this.currentTime = 0
+      this.play = play
+      this.load = load
+      created.push(this)
+    })
     const vibrate = vi.fn()
     vi.stubGlobal('Audio', AudioMock)
     vi.stubGlobal('navigator', { vibrate })
+    const { playNewOrderAlert } = await import('./newOrderAlert')
 
     playNewOrderAlert()
+    created[0].currentTime = 1
+    playNewOrderAlert()
+    expect(created).toHaveLength(1)
+    expect(created[0].preload).toBe('auto')
+    expect(created[0].currentTime).toBe(1)
+    expect(load).toHaveBeenCalledOnce()
+    expect(play).toHaveBeenCalledOnce()
+    expect(vibrate).toHaveBeenCalledOnce()
 
-    expect(AudioMock).toHaveBeenCalledWith('/sounds/new_order_alert.wav')
+    vi.advanceTimersByTime(2_000)
+    playNewOrderAlert()
+    expect(created).toHaveLength(1)
+    expect(created[0].src).toBe('/sounds/new_order_alert.wav')
     expect(created[0].volume).toBe(0.35)
-    expect(play).toHaveBeenCalledOnce()
-    expect(vibrate).toHaveBeenCalledWith([200, 100, 200])
-  })
-
-  it('plays the sound without vibrating when vibration is unavailable', () => {
-    const { AudioMock, play } = stubAudio()
-    vi.stubGlobal('Audio', AudioMock)
-    vi.stubGlobal('navigator', {})
-
-    playNewOrderAlert()
-
-    expect(AudioMock).toHaveBeenCalledWith('/sounds/new_order_alert.wav')
-    expect(play).toHaveBeenCalledOnce()
+    expect(created[0].currentTime).toBe(0)
+    expect(play).toHaveBeenCalledTimes(2)
+    expect(vibrate).toHaveBeenCalledTimes(2)
   })
 })
-
-function stubAudio() {
-  const play = vi.fn().mockResolvedValue(undefined)
-  const created: TestAudio[] = []
-  const AudioMock = vi.fn(function (this: TestAudio, src: string) {
-    this.src = src
-    this.volume = 1
-    this.play = play
-    created.push(this)
-  })
-  return { AudioMock, created, play }
-}

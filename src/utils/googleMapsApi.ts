@@ -11,15 +11,27 @@ declare global {
 const authFailureHandlers = new Set<AuthFailureHandler>()
 let mapScriptPromise: Promise<void> | null = null
 let rejectPendingLoad: ((reason: Error) => void) | null = null
+let authFailureHandlerInstalled = false
 
-export function loadGoogleMapsApi(apiKey: string, onAuthFailure: AuthFailureHandler) {
-  authFailureHandlers.add(onAuthFailure)
+function installAuthFailureHandler() {
+  if (authFailureHandlerInstalled) return
+  authFailureHandlerInstalled = true
   window.gm_authFailure = () => {
     const error = new Error('Google Maps reported an authentication, billing, or API restriction failure')
-    authFailureHandlers.forEach((handler) => handler(error))
+    for (const handler of [...authFailureHandlers]) handler(error)
     rejectPendingLoad?.(error)
   }
+}
 
+export function subscribeGoogleMapsAuthFailure(handler: AuthFailureHandler) {
+  installAuthFailureHandler()
+  authFailureHandlers.add(handler)
+  return () => authFailureHandlers.delete(handler)
+}
+
+export function loadGoogleMapsApi(apiKey: string): Promise<void> {
+  if (!apiKey.trim()) return Promise.reject(new Error('Google Maps API key is not configured'))
+  installAuthFailureHandler()
   if (window.google?.maps) return Promise.resolve()
   if (mapScriptPromise) return mapScriptPromise
 
@@ -52,5 +64,9 @@ export function loadGoogleMapsApi(apiKey: string, onAuthFailure: AuthFailureHand
     document.head.appendChild(script)
   })
 
-  return mapScriptPromise
+  const pending = mapScriptPromise
+  void pending.catch(() => {
+    if (mapScriptPromise === pending) mapScriptPromise = null
+  })
+  return pending
 }

@@ -1,6 +1,6 @@
 import type { LatLngLiteral } from 'leaflet'
 import { googleMapsApiKey, googleMapsConfigured } from '../constants/env'
-import { loadGoogleMapsApi } from '../utils/googleMapsApi'
+import { loadGoogleMapsApi, subscribeGoogleMapsAuthFailure } from '../utils/googleMapsApi'
 
 type NominatimResponse = { display_name?: string; address?: Record<string, string> }
 
@@ -86,21 +86,26 @@ function reportGoogleMapsAuthFailure(reason: unknown) {
 
 async function fetchGoogleLookup(point: LatLngLiteral): Promise<DeliveryLocationLookup> {
   if (!googleMapsApiKey.trim()) throw new Error('Google Maps is not configured for address lookup.')
-  await loadGoogleMapsApi(googleMapsApiKey, reportGoogleMapsAuthFailure)
-  const results = await new Promise<google.maps.GeocoderResult[]>((resolve, reject) => {
-    new google.maps.Geocoder().geocode({ location: point }, (response, status) => {
-      if (status !== google.maps.GeocoderStatus.OK) {
-        reject(new Error(`Google address lookup failed: ${status}`))
-        return
-      }
-      resolve(response ?? [])
+  const unsubscribeAuthFailure = subscribeGoogleMapsAuthFailure(reportGoogleMapsAuthFailure)
+  try {
+    await loadGoogleMapsApi(googleMapsApiKey)
+    const results = await new Promise<google.maps.GeocoderResult[]>((resolve, reject) => {
+      new google.maps.Geocoder().geocode({ location: point }, (response, status) => {
+        if (status !== google.maps.GeocoderStatus.OK) {
+          reject(new Error(`Google address lookup failed: ${status}`))
+          return
+        }
+        resolve(response ?? [])
+      })
     })
-  })
-  const result = results[0]
-  if (!result?.formatted_address) throw new Error('No address was found for this location.')
-  return {
-    address: result.formatted_address,
-    isInChennai: isChennaiDeliveryAddress(result.formatted_address),
+    const result = results[0]
+    if (!result?.formatted_address) throw new Error('No address was found for this location.')
+    return {
+      address: result.formatted_address,
+      isInChennai: isChennaiDeliveryAddress(result.formatted_address),
+    }
+  } finally {
+    unsubscribeAuthFailure()
   }
 }
 

@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useState } from 'react'
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { lazyWithRetry } from '../utils/lazyWithRetry'
 import { BarChart3, Bell, CalendarCheck, ChevronDown, CircleDollarSign, ClipboardList, FileText, Gauge, House, LayoutDashboard, LogOut, MapPin, Menu, MessageSquare, PanelLeftClose, PanelLeftOpen, Receipt, Repeat, Settings2, ShieldCheck, Tag, Truck, UserRound, Users, Wallet, X } from 'lucide-react'
@@ -50,7 +50,7 @@ export default function WorkspaceScreen() {
   const user = useAuthStore((state) => state.user)
   const profilePhotoQuery = useQuery({
     queryKey: ['profile-selfie', user?.id],
-    queryFn: async () => (await authApi.profileSelfie()).url,
+    queryFn: async ({ signal }) => (await authApi.profileSelfie(signal)).url,
     enabled: Boolean(user),
     retry: false,
     staleTime: 5 * 60 * 1000,
@@ -73,10 +73,16 @@ export default function WorkspaceScreen() {
   const [failedProfilePhotoUrl, setFailedProfilePhotoUrl] = useState<string | null>(null)
   const [expandedAdminGroups, setExpandedAdminGroups] = useState<Set<string>>(() => new Set())
   const [notices, setNotices] = useState<Array<{ id: number; message: string }>>([])
+  const noticeTimers = useRef(new Map<number, number>())
   const displayName = user?.name ?? (activeRole === 'admin' ? w.shell.displayName.admin : activeRole === 'dispatcher' ? w.shell.displayName.dispatcher : activeRole === 'vendor' ? w.shell.displayName.vendor : w.shell.displayName.customer)
   const navigationGroups = activeRole === 'admin' ? adminNavGroups : activeRole === 'vendor' ? vendorNavGroups : dispatcherNavGroups
-  const selectItem = useCallback((key: string) => { const selectedKey = key === 'wallet' && activeRole === 'customer' && !walletEnabled ? 'overview' : key; setActiveItem(selectedKey); if (selectedKey === 'notifications') useRealtimeNotificationStore.getState().clear(); const group = navigationGroups.find((item) => item.keys.includes(selectedKey)); if (group) setExpandedAdminGroups(new Set([group.label])); setNotices([]); setSidebarOpen(false) }, [activeRole, navigationGroups, setSidebarOpen, walletEnabled])
-  const addNotice = useCallback((message: string) => { const id = Date.now() + Math.random(); setNotices((current) => [...current.slice(-4), { id, message }]); window.setTimeout(() => setNotices((current) => current.filter((notice) => notice.id !== id)), 5000) }, [])
+  const clearNoticeTimers = useCallback(() => {
+    noticeTimers.current.forEach((timer) => window.clearTimeout(timer))
+    noticeTimers.current.clear()
+  }, [])
+  useEffect(() => clearNoticeTimers, [clearNoticeTimers])
+  const selectItem = useCallback((key: string) => { const selectedKey = key === 'wallet' && activeRole === 'customer' && !walletEnabled ? 'overview' : key; setActiveItem(selectedKey); if (selectedKey === 'notifications') useRealtimeNotificationStore.getState().clear(); const group = navigationGroups.find((item) => item.keys.includes(selectedKey)); if (group) setExpandedAdminGroups(new Set([group.label])); clearNoticeTimers(); setNotices([]); setSidebarOpen(false) }, [activeRole, clearNoticeTimers, navigationGroups, setSidebarOpen, walletEnabled])
+  const addNotice = useCallback((message: string) => { const id = Date.now() + Math.random(); setNotices((current) => [...current.slice(-4), { id, message }]); const timer = window.setTimeout(() => { setNotices((current) => current.filter((notice) => notice.id !== id)); noticeTimers.current.delete(id) }, 5000); noticeTimers.current.set(id, timer) }, [])
   // const showWorkspaceOverview = useCallback(() => selectItem('overview'), [selectItem])
   useEffect(() => {
     const unsubscribe = useVendorOrderRequestStore.subscribe((state) => {

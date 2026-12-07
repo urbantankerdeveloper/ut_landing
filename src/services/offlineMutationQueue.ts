@@ -261,17 +261,19 @@ function offlineMutationDetails(mutation: QueuedMutation) {
 
 export function flushMutationQueue(
   fetcher: (endpoint: string, init: RequestInit) => Promise<unknown>,
-  registerMutation?: (mutation: { mutationType: string; entityType: string; entityId?: string; payload: Record<string, unknown>; clientVersion: number }) => Promise<{ id: string }>,
+  registerMutation?: (mutation: { mutationType: string; entityType: string; entityId?: string; payload: Record<string, unknown>; clientVersion: number }, signal?: AbortSignal) => Promise<{ id: string }>,
+  signal?: AbortSignal,
 ) {
-  inFlightFlush ??= runFlush(fetcher, registerMutation).finally(() => { inFlightFlush = null })
+  inFlightFlush ??= runFlush(fetcher, registerMutation, signal).finally(() => { inFlightFlush = null })
   return inFlightFlush
 }
 
 async function runFlush(
   fetcher: (endpoint: string, init: RequestInit) => Promise<unknown>,
-  registerMutation?: (mutation: { mutationType: string; entityType: string; entityId?: string; payload: Record<string, unknown>; clientVersion: number }) => Promise<{ id: string }>,
+  registerMutation?: (mutation: { mutationType: string; entityType: string; entityId?: string; payload: Record<string, unknown>; clientVersion: number }, signal?: AbortSignal) => Promise<{ id: string }>,
+  signal?: AbortSignal,
 ) {
-  if (typeof navigator === 'undefined' || !navigator.onLine) return 0
+  if (signal?.aborted || typeof navigator === 'undefined' || !navigator.onLine) return 0
   syncOwner()
   await persistenceReady
   const owner = loadedOwner
@@ -280,18 +282,20 @@ async function runFlush(
   const serverIds = new Map<string, string>()
   let flushed = 0
   for (const mutation of queue.filter(withinRetention)) {
+    if (signal?.aborted) break
     if (loadedOwner !== owner) break
     try {
       let serverMutationId = mutation.serverMutationId
       if (!serverMutationId && registerMutation) {
-        serverMutationId = (await registerMutation({ ...offlineMutationDetails(mutation), clientVersion: mutation.clientVersion })).id
+        serverMutationId = (await registerMutation({ ...offlineMutationDetails(mutation), clientVersion: mutation.clientVersion }, signal)).id
         serverIds.set(mutation.id, serverMutationId)
       }
-      const init = { ...mutation.init, headers: { ...(mutation.init.headers ?? {}), ...(serverMutationId ? { 'x-offline-mutation-id': serverMutationId } : {}), 'x-client-version': String(mutation.clientVersion) } }
+      const init = { ...mutation.init, signal, headers: { ...(mutation.init.headers ?? {}), ...(serverMutationId ? { 'x-offline-mutation-id': serverMutationId } : {}), 'x-client-version': String(mutation.clientVersion) } }
       await fetcher(mutation.endpoint, init)
       sent.add(mutation.id)
       flushed += 1
     } catch {
+      if (signal?.aborted) break
       failed.add(mutation.id)
     }
   }
