@@ -19,16 +19,26 @@ import { queryClient } from './queryClient'
 import { authApi } from '../api/auth'
 import { ApiError } from '../api/client'
 import { performSignOutCleanup } from '../services/signOutCleanup'
+import { trackEvent } from '../services/analytics'
 
 function useGlobalErrorToasts() {
   useEffect(() => {
-    const onError = (event: ErrorEvent) => notifyError(describeError(event.error))
-    const onRejection = (event: PromiseRejectionEvent) => notifyError(describeError(event.reason))
+    const onError = (event: ErrorEvent) => {
+      trackEvent('client_runtime_error')
+      notifyError(describeError(event.error))
+    }
+    const onRejection = (event: PromiseRejectionEvent) => {
+      trackEvent('client_unhandled_rejection')
+      notifyError(describeError(event.reason))
+    }
+    const onPolicyViolation = () => trackEvent('client_security_policy_violation')
     window.addEventListener('error', onError)
     window.addEventListener('unhandledrejection', onRejection)
+    window.addEventListener('securitypolicyviolation', onPolicyViolation)
     return () => {
       window.removeEventListener('error', onError)
       window.removeEventListener('unhandledrejection', onRejection)
+      window.removeEventListener('securitypolicyviolation', onPolicyViolation)
     }
   }, [])
 }

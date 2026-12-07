@@ -36,6 +36,10 @@ function serviceWorkerShell(): Plugin {
         .replace('const SHELL_URLS = []', () => `const SHELL_URLS = ${JSON.stringify(shellUrls)}`)
         .replace("const BUILD_ID = 'development'", () => `const BUILD_ID = '${buildId}'`)
       writeFileSync(resolve(outDir, 'service-worker.js'), source)
+      const sitemapPath = resolve(outDir, 'sitemap.xml')
+      const sitemap = readFileSync(sitemapPath, 'utf8')
+      const buildDate = new Date().toISOString().slice(0, 10)
+      writeFileSync(sitemapPath, sitemap.replace(/<lastmod>[^<]*<\/lastmod>/g, `<lastmod>${buildDate}</lastmod>`))
     },
   }
 }

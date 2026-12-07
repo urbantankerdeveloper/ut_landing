@@ -30,6 +30,9 @@ jobs:
       - name: Frontend lint
         run: npm run lint
 
+      - name: Frontend typecheck
+        run: npm run typecheck
+
       - name: Frontend tests
         run: npm test
 
@@ -47,6 +50,12 @@ jobs:
 
       - name: Build frontend (Hostinger) and backend (Render)
         run: npm run build:all
+
+      - name: Frontend bundle budget
+        run: npm run verify:bundle-budget
+
+      - name: Frontend dist secret scan
+        run: npm run verify:dist-secrets
 
   secret-scan:
     runs-on: ubuntu-latest
