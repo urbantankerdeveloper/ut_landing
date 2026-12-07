@@ -49,7 +49,7 @@
 .partner-message, .partner-error { margin: 18px 36px 0; font-size: 12px; }
 .partner-message { color: colors.$teal-700; }
 .partner-error { color: colors.$coral-strong; }
-.partner-side-card { grid-area: aside; position: sticky; top: 106px; align-self: start; padding: clamp(24px, 2.2vw, 32px); color: colors.$white; background: linear-gradient(145deg, colors.$teal-900, colors.$aqua-dark); border-radius: 26px; box-shadow: 0 18px 45px rgba(colors.$ink, .14); }
+.partner-side-card { grid-area: aside; position: -webkit-sticky; position: sticky; top: 88px; z-index: 2; align-self: start; height: max-content; padding: clamp(24px, 2.2vw, 32px); color: colors.$white; background: linear-gradient(145deg, colors.$teal-900, colors.$aqua-dark); border-radius: 26px; box-shadow: 0 18px 45px rgba(colors.$ink, .14); }
 .partner-side-card h2 { max-width: 300px; margin: 0 0 20px; color: colors.$white; font-size: clamp(29px, 2.2vw, 32px); line-height: 1.05; }
 .partner-side-card ol { display: grid; gap: 16px; padding: 0; margin: 0; list-style: none; }
 .partner-side-card li { display: flex; gap: 14px; align-items: start; }
@@ -61,9 +61,6 @@
 .partner-help b { font-size: 17px; }
 .partner-help p { color: colors.$teal-100; font-size: 11px; }
 .partner-help .button { color: colors.$teal-900; background: colors.$white; border-color: colors.$white; }
-@media (min-width: 901px) {
-  .partner-side-card { position: -webkit-sticky; position: sticky; top: 88px; z-index: 2; max-height: calc(100vh - 104px); overflow-y: auto; }
-}
 @media (min-width: 901px) and (max-height: 760px) {
   .partner-side-card { padding: 18px 22px; }
   .partner-side-card h2 { margin-bottom: 12px; font-size: 27px; }
@@ -73,6 +70,32 @@
   .partner-help { padding: 12px 14px; margin-top: 14px; }
   .partner-help p { margin: 6px 0; }
 }
-@media (max-width: 900px) { .partner-screen { grid-template-columns: 1fr; grid-template-areas: "hero" "aside" "form"; }.partner-hero { grid-template-columns: 1fr; padding-top: 52px; }.partner-side-card { position: sticky; top: 82px; z-index: 20; max-height: calc(100vh - 94px); overflow-y: auto; } }
-@media (max-width: 760px) { .partner-side-card { position: sticky; top: 76px; max-height: calc(100vh - 88px); } }
+@media (max-width: 900px) { .partner-screen { grid-template-columns: 1fr; grid-template-areas: "hero" "aside" "form"; }.partner-hero { grid-template-columns: 1fr; padding-top: 52px; }.partner-side-card { top: 82px; z-index: 20; } }
+@media (max-width: 760px) { .partner-side-card { top: 76px; } }
 @media (max-width: 620px) { .partner-screen { padding-right: 18px; padding-left: 18px; }.partner-hero h1 { font-size: 48px; letter-spacing: -2.5px; }.partner-hero-stats { border-radius: 16px; }.partner-hero-stats span { padding: 18px 6px; }.partner-form-intro, .partner-form-section { padding: 26px 20px; }.partner-form-intro { align-items: start; flex-direction: column; }.partner-field-grid, .service-choice-grid { grid-template-columns: 1fr; }.partner-phone-verified { padding-right: 20px; padding-left: 20px; }.partner-declaration { padding-right: 20px; padding-left: 20px; }.partner-submit, .partner-login-action { width: calc(100% - 40px); margin-right: 20px; margin-left: 20px; }.partner-message, .partner-error { margin-right: 20px; margin-left: 20px; }.partner-side-card { padding: 28px 22px; } }
+.partner-application-stepper { overflow: visible; }
+.partner-wizard-indicator { position: sticky; top: 72px; z-index: 15; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; padding: 8px 14px; border-bottom: 1px solid colors.$line; background: rgba(colors.$white, .97); }
+.partner-wizard-indicator button { display: grid; min-width: 0; min-height: 58px; place-content: center; justify-items: center; gap: 3px; padding: 4px; color: colors.$muted; background: transparent; border: 0; border-radius: 8px; font-size: 9px; font-weight: 700; line-height: 1.2; text-align: center; overflow-wrap: anywhere; }
+.partner-wizard-indicator button > span:first-child { display: grid; width: 24px; height: 24px; place-items: center; border: 1px solid colors.$line; border-radius: 50%; background: colors.$white; font-size: 10px; }
+.partner-wizard-indicator button.is-current { color: colors.$ink; }
+.partner-wizard-indicator button.is-current > span:first-child { color: colors.$white; background: colors.$teal-900; border-color: colors.$teal-900; }
+.partner-wizard-indicator button.is-complete { color: colors.$aqua; cursor: pointer; }
+.partner-wizard-indicator button.is-complete > span:first-child { color: colors.$white; background: colors.$aqua; border-color: colors.$aqua; }
+.partner-wizard-indicator button:disabled { cursor: default; }
+.partner-wizard-indicator button:focus-visible,
+.partner-step-navigation button:focus-visible,
+.partner-wizard-review-heading button:focus-visible { outline: 3px solid colors.$aqua; outline-offset: 2px; }
+.partner-step-navigation { position: sticky; bottom: 0; z-index: 18; display: flex; align-items: center; gap: 12px; padding: 10px 20px max(10px, env(safe-area-inset-bottom)); border-top: 1px solid colors.$line; background: rgba(colors.$white, .97); box-shadow: 0 -8px 22px rgba(colors.$ink, .08); }
+.partner-step-navigation > span { flex: 1; }
+.partner-step-navigation button { min-width: 120px; min-height: 48px; }
+.partner-step-navigation .partner-step-submit { margin: 0; }
+.partner-wizard-review { padding: 12px; margin: 10px 0; border: 1px solid colors.$line; border-radius: 10px; background: colors.$white; }
+.partner-wizard-review p { margin: 5px 0; color: colors.$muted; font-size: 11px; overflow-wrap: anywhere; }
+.partner-wizard-review-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.partner-wizard-review-heading h3 { margin: 0; font-size: 14px; }
+.partner-wizard-review-heading button { min-height: 48px; padding: 4px 10px; color: colors.$aqua; background: transparent; border: 0; cursor: pointer; font-weight: 800; }
+@media (max-width: 760px) {
+  .partner-wizard-indicator { top: 67px; gap: 2px; padding-right: 6px; padding-left: 6px; }
+  .partner-wizard-indicator button { font-size: 8px; }
+  .partner-step-navigation { padding-right: 14px; padding-left: 14px; }
+}

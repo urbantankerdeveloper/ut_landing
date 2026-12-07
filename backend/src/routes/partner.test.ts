@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   existingApplication: null as { id: string } | null,
   notificationError: false,
   admins: [{ id: 'admin-1' }],
+  insertedApplication: null as Record<string, unknown> | null,
   featureFlags: { partner_application_otp_enabled: true },
   authUser: null as null | { id: string; email: string },
   phoneProfile: { phone_verified: false, phone_verified_at: null as string | null },
@@ -92,6 +93,7 @@ beforeEach(() => {
   mocks.registeredDocuments = []
   mocks.existingApplication = null
   mocks.notificationError = false
+  mocks.insertedApplication = null
   mocks.admins = [{ id: 'admin-1' }]
   mocks.respond.mockImplementation((table, ops) => {
     if (table === 'guest_otp_challenges') return { data: { id: CHALLENGE }, error: null }
@@ -102,7 +104,11 @@ beforeEach(() => {
       return { data: null, error: null }
     }
     if (table === 'partner_applications') {
-      if (ops.some((operation) => operation.name === 'insert')) return { data: { id: APPLICATION_ID, reference: 'PA-12345678', status: 'submitted' }, error: null }
+      const insert = ops.find((operation) => operation.name === 'insert')
+      if (insert) {
+        mocks.insertedApplication = insert.args[0] as Record<string, unknown>
+        return { data: { id: APPLICATION_ID, reference: 'PA-12345678', status: 'submitted' }, error: null }
+      }
       return { data: mocks.existingApplication, error: null }
     }
     if (table === 'profiles') {
@@ -205,6 +211,30 @@ describe('POST /applications', () => {
       { name: 'not', args: ['verified_at', 'is', null] },
     ]))
     expect(mocks.respond.mock.calls.some(([table]) => table === 'partner_applications')).toBe(true)
+  })
+
+  it('stores the optional business location coordinates', async () => {
+    const response = await request(buildApp()).post('/applications').send({
+      ...application,
+      phoneChallengeId: CHALLENGE,
+      businessLatitude: 13.003,
+      businessLongitude: 80.25,
+    })
+    expect(response.status).toBe(201)
+    expect(mocks.insertedApplication).toMatchObject({
+      business_latitude: 13.003,
+      business_longitude: 80.25,
+    })
+  })
+
+  it('rejects an incomplete business coordinate pair', async () => {
+    const response = await request(buildApp()).post('/applications').send({
+      ...application,
+      phoneChallengeId: CHALLENGE,
+      businessLatitude: 13.003,
+    })
+    expect(response.status).toBe(400)
+    expect(response.body.error).toBe('Complete the required partner application fields.')
   })
 
   it('blocks an authenticated partner applicant past the configured deadline when the account phone is unverified', async () => {

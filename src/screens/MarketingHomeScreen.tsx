@@ -59,9 +59,9 @@ export default function MarketingHomeScreen() {
             <h1>{c.hero.titleLead} <em>{c.hero.titleEmphasis}</em></h1>
             <p className="marketing-hero-lede">{c.hero.lede}</p>
             <div className="marketing-actions">
-              {showBookingButton && <button className="button button-primary" onClick={() => navigate('booking')}>
+              <button className="button button-primary" onClick={() => navigate('booking')}>
                 {c.hero.primaryCta} <ArrowRight size={16} />
-              </button>}
+              </button>
               <button className="button marketing-button-light" onClick={() => navigate('services')}>
                 {c.hero.secondaryCta}
               </button>

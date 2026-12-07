@@ -38,6 +38,8 @@ const applicationSchema = z.object({
   email: z.string().trim().email().max(160),
   zone: z.string().trim().min(2).max(120),
   address: z.string().trim().min(5).max(500),
+  businessLatitude: z.number().min(-90).max(90).optional(),
+  businessLongitude: z.number().min(-180).max(180).optional(),
   serviceCodes: z.array(allowedServices).min(1).max(8),
   vehicleCount: z.number().int().min(1).max(250),
   registration: z.string().trim().min(3).max(40),
@@ -56,6 +58,9 @@ const applicationSchema = z.object({
     documents: z.array(z.object({ path: partnerDocumentPath, type: partnerDocumentContentType })).max(10).default([]),
   })).min(1).max(250).optional(),
 }).superRefine((value, context) => {
+  if ((value.businessLatitude === undefined) !== (value.businessLongitude === undefined)) {
+    context.addIssue({ code: 'custom', path: ['businessLatitude'], message: 'Provide both business location coordinates.' })
+  }
   if (!value.vehicles) return
   if (value.vehicles.length !== value.vehicleCount) {
     context.addIssue({ code: 'custom', path: ['vehicles'], message: 'Provide details for every registered vehicle.' })
@@ -208,7 +213,7 @@ router.post('/applications', partnerApplicationLimit, phoneVerificationAuth, asy
       return response.status(400).json({ error: 'The uploaded documents could not be matched to this application.' })
     }
   }
-  const { data, error } = await supabase.from('partner_applications').insert({ reference: reference(), business_name: input.businessName, partner_type: input.partnerType, phone_e164: input.phone, whatsapp_e164: input.whatsapp || null, email: input.email, service_zone: input.zone, business_address: input.address, service_codes: input.serviceCodes, vehicle_count: input.vehicleCount, primary_registration: input.registration, vehicle_capacity: input.capacity, vehicle_details: input.vehicles ?? [], years_in_operation: input.experience ?? null, availability: input.availability, notes: input.notes || null, document_names: [...input.documentNames, ...documents.map((document) => partnerDocumentName(document.path))] }).select('id,reference,status,created_at').single()
+  const { data, error } = await supabase.from('partner_applications').insert({ reference: reference(), business_name: input.businessName, partner_type: input.partnerType, phone_e164: input.phone, whatsapp_e164: input.whatsapp || null, email: input.email, service_zone: input.zone, business_address: input.address, business_latitude: input.businessLatitude ?? null, business_longitude: input.businessLongitude ?? null, service_codes: input.serviceCodes, vehicle_count: input.vehicleCount, primary_registration: input.registration, vehicle_capacity: input.capacity, vehicle_details: input.vehicles ?? [], years_in_operation: input.experience ?? null, availability: input.availability, notes: input.notes || null, document_names: [...input.documentNames, ...documents.map((document) => partnerDocumentName(document.path))] }).select('id,reference,status,created_at').single()
   if (error) return response.status(500).json({ error: 'The partner application could not be saved.' })
   if (config.featureFlags.partner_application_otp_enabled && input.uploadBatchId && documents.length > 0) {
     const { error: attachError } = await supabase

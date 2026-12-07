@@ -11,7 +11,7 @@ import { useFormGuards } from '../hooks/useFormGuards'
 import { useNavigationStore } from '../stores/navigationStore'
 import { useAuthStore } from '../stores/authStore'
 import { Modal } from '../components/Modal'
-import { BookingPageFooter, BookingPageHeader } from '../components/booking/BookingPageChrome'
+import { BookingPageHeader } from '../components/booking/BookingPageChrome'
 import { chromeContent as c } from '../content/chrome'
 import { needsLeaveConfirmation, prepareScreenChange, useAppNavigation } from '../routing/useAppNavigation'
 import { useDocumentMeta } from '../routing/useDocumentMeta'
@@ -114,7 +114,7 @@ export function AppShell() {
 		<a className="skip-link" href="#main-content">{c.appShell.skipToMain}</a>
 		{isPublicTracking ? <header className="public-tracking-header"><span>{c.appShell.publicTrackingHeading}</span></header>: isBookingScreen ? <BookingPageHeader /> : !isWorkspace && !isAuthScreen && <Header />}
 		<main ref={mainRef} id="main-content" tabIndex={-1} aria-labelledby={isPublicTracking ? undefined : 'page-announcement'}>{!isPublicTracking && <span id="page-announcement" className="visually-hidden" aria-live="polite">{activeScreen.replaceAll('-', ' ')}</span>}<Outlet /></main>
-		{isBookingScreen ? <BookingPageFooter /> : !isPublicTracking && !isWorkspace && !isAuthScreen && <Footer />}
+		{!isPublicTracking && !isWorkspace && !isAuthScreen && <Footer />}
 		<ServerWakingNotice />
 		{blocker.state === 'blocked' && <Modal title={activeScreen === 'partner' ? c.appShell.leavePartner.title : c.appShell.leaveBooking.title} onClose={blocker.reset}><div className="booking-exit-confirmation"><p>{activeScreen === 'partner' ? c.appShell.leavePartner.body : c.appShell.leaveBooking.body}</p><div><button className="button button-quiet" type="button" onClick={blocker.reset}>{c.appShell.stayOnPage}</button><button className="button button-primary" type="button" onClick={() => { prepareScreenChange(blocker.location.pathname); blocker.proceed() }}>{activeScreen === 'partner' ? c.appShell.leavePartner.confirm : c.appShell.leaveBooking.confirm}</button></div></div></Modal>}
 		{phoneVerifyDialogEnabled && actionPhoneVerifyDialogOpen && <PhoneVerifyDialog

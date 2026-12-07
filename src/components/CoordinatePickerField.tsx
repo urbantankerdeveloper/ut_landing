@@ -8,9 +8,10 @@ type Props = {
   initialLatitude?: number | null
   initialLongitude?: number | null
   onNotice: (message: string) => void
+  onLocationChange?: (location: LatLngLiteral) => void
 }
 
-export function CoordinatePickerField({ initialLatitude, initialLongitude, onNotice }: Props) {
+export function CoordinatePickerField({ initialLatitude, initialLongitude, onNotice, onLocationChange }: Props) {
   const fieldsetRef = useRef<HTMLFieldSetElement>(null)
   const mountedRef = useRef(false)
   const [location, setLocation] = useState<LatLngLiteral | null>(() =>
@@ -41,7 +42,7 @@ export function CoordinatePickerField({ initialLatitude, initialLongitude, onNot
     }
   }, [initialLatitude, initialLongitude])
 
-  function requestCurrentLocation(select: (point: LatLngLiteral) => void) {
+  function requestCurrentLocation(select: (point: LatLngLiteral) => void, commit = false) {
     if (!navigator.geolocation) {
       onNotice('Location is not supported by this browser.')
       return
@@ -52,6 +53,7 @@ export function CoordinatePickerField({ initialLatitude, initialLongitude, onNot
         if (!mountedRef.current) return
         const point = { lat: coords.latitude, lng: coords.longitude }
         select(point)
+        if (commit) onLocationChange?.(point)
         setMapLocation(point)
         setLocating(false)
       },
@@ -78,6 +80,7 @@ export function CoordinatePickerField({ initialLatitude, initialLongitude, onNot
   function confirmMapLocation() {
     if (!mapLocation) return
     setLocation(mapLocation)
+    onLocationChange?.(mapLocation)
     setMapOpen(false)
   }
 
@@ -93,7 +96,7 @@ export function CoordinatePickerField({ initialLatitude, initialLongitude, onNot
             className="button button-quiet"
             type="button"
             disabled={locating}
-            onClick={() => requestCurrentLocation(setLocation)}
+            onClick={() => requestCurrentLocation(setLocation, true)}
           >
             <Navigation size={15} /> {locating ? 'Getting location…' : 'Use current location'}
           </button>

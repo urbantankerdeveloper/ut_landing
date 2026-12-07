@@ -570,3 +570,13 @@
 }
 .check-line { display: flex; align-items: flex-start; gap: 10px; line-height: 1.5; cursor: pointer; }
 .check-line input { flex: none; width: 16px; height: 16px; min-height: 0; margin: 2px 0 0; accent-color: #008ca5; }
+.booking-screen .booking-step-navigation { position: sticky; bottom: 0; z-index: 20; display: flex; align-items: center; gap: 12px; padding: 10px 14px max(10px, env(safe-area-inset-bottom)); border: 1px solid #dbe8ed; border-radius: 12px 12px 0 0; background: rgba(255,255,255,.97); box-shadow: 0 -8px 22px rgba(9,47,70,.08); }
+.booking-screen .booking-step-navigation > span { flex: 1; }
+.booking-screen .booking-step-navigation button { min-width: 120px; min-height: 48px; }
+.booking-screen .booking-step-navigation button:focus-visible,
+.booking-screen .booking-wizard-review-heading button:focus-visible { outline: 3px solid #08a8c7; outline-offset: 2px; }
+.booking-screen .booking-wizard-review-section { padding: 12px; margin: 10px 0; border: 1px solid #dbe8ed; border-radius: 10px; background: #fbfefe; }
+.booking-screen .booking-wizard-review-section > p { margin: 5px 0; color: #5c7282; font-size: 12px; overflow-wrap: anywhere; }
+.booking-screen .booking-wizard-review-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.booking-screen .booking-wizard-review-heading h3 { margin: 0; color: #082e46; font-size: 14px; }
+.booking-screen .booking-wizard-review-heading button { min-height: 48px; padding: 4px 10px; color: #047a90; background: transparent; border: 0; font-weight: 800; cursor: pointer; }

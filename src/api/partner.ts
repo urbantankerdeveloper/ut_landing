@@ -10,6 +10,8 @@ export type PartnerApplicationInput = {
   email: string
   zone: string
   address: string
+  businessLatitude?: number
+  businessLongitude?: number
   serviceCodes: string[]
   vehicleCount: number
   registration: string
