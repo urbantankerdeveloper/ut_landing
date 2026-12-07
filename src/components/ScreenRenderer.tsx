@@ -8,7 +8,24 @@ import { isWorkspaceRole, screenPath, workspaceScreen } from '../routing/paths'
 import { chromeContent as c } from '../content/chrome'
 const PublicTrackingScreen = lazyWithRetry(() => import('../screens/PublicTrackingScreen'))
 const screens = { home: lazyWithRetry(() => import('../screens/MarketingHomeScreen')), services: lazyWithRetry(() => import('../screens/MarketingServicesScreen')), subscriptions: lazyWithRetry(() => import('../screens/MarketingSubscriptionsScreen')), booking: lazyWithRetry(() => import('../screens/BookingScreen')), 'yearly-contract': lazyWithRetry(() => import('../screens/BookingScreen')), coupons: lazyWithRetry(() => import('../screens/PublicReferenceScreen')), tracking: lazyWithRetry(() => import('../screens/PublicReferenceScreen')), partner: lazyWithRetry(() => import('../screens/PartnerApplicationScreen')), terms: lazyWithRetry(() => import('../screens/PublicReferenceScreen')), policy: lazyWithRetry(() => import('../screens/PublicReferenceScreen')), account: lazyWithRetry(() => import('../screens/AccountScreen')), login: lazyWithRetry(() => import('../screens/LoginScreen')), 'request-admin-access': lazyWithRetry(() => import('../screens/RequestAdminAccessScreen')), about: lazyWithRetry(() => import('../screens/MarketingAboutScreen')) } as const
-const workspaceScreens = { 'customer-workspace': lazyWithRetry(() => import('../screens/WorkspaceScreen')), 'vendor-workspace': lazyWithRetry(() => import('../screens/WorkspaceScreen')), 'dispatcher-workspace': lazyWithRetry(() => import('../screens/WorkspaceScreen')), 'admin-workspace': lazyWithRetry(() => import('../screens/WorkspaceScreen')) } as const
+const workspaceScreens = {
+  'customer-workspace': lazyWithRetry(() => Promise.all([
+    import('../screens/WorkspaceScreen'),
+    import('../styles/customer-workspace.scss'),
+  ]).then(([screen]) => screen)),
+  'vendor-workspace': lazyWithRetry(() => Promise.all([
+    import('../screens/WorkspaceScreen'),
+    import('../styles/vendor-workspace.scss'),
+  ]).then(([screen]) => screen)),
+  'dispatcher-workspace': lazyWithRetry(() => Promise.all([
+    import('../screens/WorkspaceScreen'),
+    import('../styles/workspace-core.scss'),
+  ]).then(([screen]) => screen)),
+  'admin-workspace': lazyWithRetry(() => Promise.all([
+    import('../screens/WorkspaceScreen'),
+    import('../styles/admin-workspace-route.scss'),
+  ]).then(([screen]) => screen)),
+} as const
 const allScreens = { ...screens, ...workspaceScreens }
 export function ScreenRenderer({ screen }: { screen: ScreenId }) {
 	const Screen = allScreens[screen]

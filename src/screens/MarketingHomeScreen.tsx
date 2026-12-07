@@ -1,5 +1,5 @@
 import { ArrowRight, Check, Construction, Droplets, LocateFixed, ShieldCheck, Truck, Waves, type LucideIcon } from 'lucide-react'
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { useAppNavigation } from '../routing/useAppNavigation'
 import { DeliveryLocationChip } from '../components/DeliveryLocationChip'
 import { useAuthStore } from '../stores/authStore'
@@ -38,20 +38,42 @@ export default function MarketingHomeScreen() {
   const { navigate } = useAppNavigation()
   const user = useAuthStore((state) => state.user)
   const showBookingButton = shouldShowBookingButton(user?.role)
-  const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection
+  const capabilities = navigator as Navigator & {
+    connection?: { effectiveType?: string; saveData?: boolean }
+    deviceMemory?: number
+  }
   const webglEnabled =
     import.meta.env.VITE_HOME_WEBGL_HERO === 'true'
     && window.matchMedia('(min-width: 768px)').matches
     && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    && !connection?.saveData
+    && !capabilities.connection?.saveData
+    && !['slow-2g', '2g', '3g'].includes(capabilities.connection?.effectiveType ?? '')
+    && (capabilities.deviceMemory ?? 0) >= 4
     && (navigator.hardwareConcurrency ?? 0) >= 4
+  const [showWebGL, setShowWebGL] = useState(false)
+
+  useEffect(() => {
+    if (!webglEnabled) return
+    const idleWindow = window as Window & {
+      requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number
+      cancelIdleCallback?: (handle: number) => void
+    }
+    let idleHandle: number | undefined
+    let timeoutHandle: number | undefined
+    const mountWebGL = () => setShowWebGL(true)
+    if (idleWindow.requestIdleCallback) idleHandle = idleWindow.requestIdleCallback(mountWebGL, { timeout: 2_000 })
+    else timeoutHandle = window.setTimeout(mountWebGL, 1_000)
+    return () => {
+      if (idleHandle !== undefined) idleWindow.cancelIdleCallback?.(idleHandle)
+      if (timeoutHandle !== undefined) window.clearTimeout(timeoutHandle)
+    }
+  }, [webglEnabled])
 
   return (
     <div className="marketing-home">
-      <link rel="preload" as="image" href={heroSrc} imageSrcSet={heroSrcSet} imageSizes="100vw" fetchPriority="high" />
       <section className="marketing-hero">
         <img className="marketing-hero-image" src={heroSrc} srcSet={heroSrcSet} sizes="100vw" width={1920} height={960} fetchPriority="high" decoding="async" alt="" />
-        {webglEnabled && <Suspense fallback={null}><WebGLHero /></Suspense>}
+        {webglEnabled && showWebGL && <Suspense fallback={null}><WebGLHero /></Suspense>}
         <div className="marketing-hero-content marketing-shell">
           <div className="marketing-hero-copy">
             <DeliveryLocationChip />

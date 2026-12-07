@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { vendorApi, type MultiServiceFulfilment, type MultiServiceOffer } from '../../api/vendor'
 import { demoDataEnabled } from '../../constants/demo'
+import { useRealtimeConnected } from '../../stores/realtimeStore'
 
 const offersKey = ['vendor', 'multi-service-offers'] as const
 const fulfilmentsKey = ['vendor', 'multi-service-fulfilments'] as const
@@ -12,19 +13,20 @@ function serviceTitle(item: MultiServiceOffer['items'][number]) {
 
 export function MultiServiceVendorPanel() {
   const queryClient = useQueryClient()
+  const realtimeConnected = useRealtimeConnected()
   const fallbackInterval = import.meta.env.VITE_SOCKET_DRIVEN_REFRESH === 'true' ? 120_000 : 30_000
   const offers = useQuery({
     queryKey: offersKey,
     queryFn: vendorApi.multiServiceOffers,
     enabled: !demoDataEnabled,
-    refetchInterval: fallbackInterval,
+    refetchInterval: realtimeConnected ? false : fallbackInterval,
     refetchIntervalInBackground: false,
   })
   const fulfilments = useQuery({
     queryKey: fulfilmentsKey,
     queryFn: vendorApi.multiServiceFulfilments,
     enabled: !demoDataEnabled,
-    refetchInterval: fallbackInterval,
+    refetchInterval: realtimeConnected ? false : fallbackInterval,
     refetchIntervalInBackground: false,
   })
   const refresh = () => Promise.all([

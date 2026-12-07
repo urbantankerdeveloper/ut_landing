@@ -11,14 +11,18 @@ const NETWORK_FIRST_PATHS = new Set(['/manifest.json', '/robots.txt', '/sitemap.
 const PUBLIC_GET_PATHS = new Set(['/api/config/flags', '/api/customer/services'])
 const PUBLIC_GET_MAX_AGE_MS = 10 * 60 * 1000
 const PUBLIC_CACHE_TIME_HEADER = 'x-urban-tanker-cached-at'
-const NAVIGATION_TIMEOUT_MS = 3000
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_URLS.map((url) => new Request(url, { cache: 'reload' })))).then(() => self.skipWaiting()))
 })
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((key) => key.startsWith('urban-tanker-') && key !== SHELL_CACHE && key !== ASSET_CACHE).map((key) => caches.delete(key)))).then(() => self.clients.claim()))
+  event.waitUntil(
+    Promise.all([
+      caches.keys().then((keys) => Promise.all(keys.filter((key) => key.startsWith('urban-tanker-') && key !== SHELL_CACHE && key !== ASSET_CACHE).map((key) => caches.delete(key)))),
+      self.registration.navigationPreload ? self.registration.navigationPreload.enable() : Promise.resolve(),
+    ]).then(() => self.clients.claim()),
+  )
 })
 
 async function trimAssetCache(cache) {
@@ -26,23 +30,30 @@ async function trimAssetCache(cache) {
   await Promise.all(keys.slice(0, Math.max(0, keys.length - ASSET_CACHE_LIMIT)).map((key) => cache.delete(key)))
 }
 
-async function handleNavigation(request) {
+async function updateNavigationCache(request, event, cache) {
+  let response = null
+  try {
+    response = await event.preloadResponse
+  } catch {
+    response = null
+  }
+  if (!response) response = await fetch(request)
+  if (response.ok) await cache.put('/', response.clone()).catch(() => undefined)
+  return response
+}
+
+async function handleNavigation(request, event) {
   const cache = await caches.open(SHELL_CACHE)
-  const networkResponse = new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(null), NAVIGATION_TIMEOUT_MS)
-    fetch(request).then((response) => {
-      clearTimeout(timer)
-      if (response.ok) cache.put('/', response.clone()).catch(() => undefined)
-      resolve(response)
-    }).catch(() => {
-      clearTimeout(timer)
-      resolve(null)
-    })
-  })
-  const [response] = await Promise.all([
-    networkResponse,
-  ])
-  return response ?? ((await cache.match('/')) ?? Response.error())
+  const cached = await cache.match('/')
+  if (cached) {
+    event.waitUntil(updateNavigationCache(request, event, cache).catch(() => undefined))
+    return cached
+  }
+  try {
+    return await updateNavigationCache(request, event, cache)
+  } catch {
+    return Response.error()
+  }
 }
 
 async function handlePublicGet(request) {
@@ -115,16 +126,10 @@ self.addEventListener('fetch', (event) => {
   const requestUrl = new URL(event.request.url)
   if (PUBLIC_GET_PATHS.has(requestUrl.pathname)) return event.respondWith(handlePublicGet(event.request))
   if (requestUrl.origin !== self.location.origin) return
-  if (event.request.mode === 'navigate') return event.respondWith(handleNavigation(event.request))
+  if (event.request.mode === 'navigate') return event.respondWith(handleNavigation(event.request, event))
   if (requestUrl.pathname.startsWith('/assets/')) return event.respondWith(handleAsset(event))
+  if (requestUrl.pathname === '/sounds/new_order_alert.wav') return event.respondWith(handleAsset(event))
   if (NETWORK_FIRST_PATHS.has(requestUrl.pathname)) event.respondWith(handleNetworkFirst(event.request))
-})
-
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    (self.registration.navigationPreload ? self.registration.navigationPreload.enable() : Promise.resolve())
-      .then(() => self.clients.claim()),
-  )
 })
 
 self.addEventListener('push', (event) => {

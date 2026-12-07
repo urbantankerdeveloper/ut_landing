@@ -37,29 +37,70 @@ export default function WebGLHero() {
     }
     scene.add(tanker)
     scene.add(new THREE.HemisphereLight(0xffffff, 0x163c3a, 2))
-    let frame = 0
-    let visible = true
-    const observer = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting })
-    observer.observe(host)
-    const render = () => {
-      if (!document.hidden && visible) {
-        tanker.rotation.y += .002
-        renderer.render(scene, camera)
-      }
-      frame = requestAnimationFrame(render)
+    let frame: number | null = null
+    let visible = false
+    const scheduleFrame = () => {
+      if (frame === null && visible && !document.hidden) frame = requestAnimationFrame(render)
     }
-    frame = requestAnimationFrame(render)
+    const render = () => {
+      frame = null
+      if (!visible || document.hidden) return
+      tanker.rotation.y += .002
+      renderer.render(scene, camera)
+      scheduleFrame()
+    }
+    const observer = typeof IntersectionObserver === 'undefined'
+      ? null
+      : new IntersectionObserver(([entry]) => {
+        visible = entry.isIntersecting
+        if (visible) scheduleFrame()
+        else if (frame !== null) {
+          cancelAnimationFrame(frame)
+          frame = null
+        }
+      })
+    if (observer) observer.observe(host)
+    else visible = true
+    const handleVisibilityChange = () => {
+      if (document.hidden && frame !== null) {
+        cancelAnimationFrame(frame)
+        frame = null
+      } else scheduleFrame()
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    scheduleFrame()
     const pointer = (event: PointerEvent) => {
       const rect = host.getBoundingClientRect()
       tanker.rotation.x = ((event.clientY - rect.top) / rect.height - .5) * .12
       tanker.rotation.z = ((event.clientX - rect.left) / rect.width - .5) * .12
     }
     host.addEventListener('pointermove', pointer)
+    const resizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+      if (!host.clientWidth || !host.clientHeight) return
+      camera.aspect = host.clientWidth / host.clientHeight
+      camera.updateProjectionMatrix()
+      renderer.setSize(host.clientWidth, host.clientHeight)
+    })
+    resizeObserver?.observe(host)
     return () => {
-      cancelAnimationFrame(frame)
-      observer.disconnect()
+      if (frame !== null) cancelAnimationFrame(frame)
+      observer?.disconnect()
+      resizeObserver?.disconnect()
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
       host.removeEventListener('pointermove', pointer)
+      scene.traverse((object) => {
+        if (!(object instanceof THREE.Mesh)) return
+        object.geometry.dispose()
+        const materials = Array.isArray(object.material) ? object.material : [object.material]
+        materials.forEach((material) => {
+          Object.values(material).forEach((value) => {
+            if (value instanceof THREE.Texture) value.dispose()
+          })
+          material.dispose()
+        })
+      })
       renderer.dispose()
+      renderer.forceContextLoss()
       host.removeChild(renderer.domElement)
     }
   }, [])

@@ -91,7 +91,7 @@ describe('browser realtime connection', () => {
     client.disconnect()
   })
 
-  it('waits for an access token and defaults to polling without upgrades', async () => {
+  it('waits for an access token and prefers WebSocket with polling fallback', async () => {
     const client = new VendorRealtimeClient('https://api.example.test', () => {})
     client.connect()
     expect(socketHarness.io).not.toHaveBeenCalled()
@@ -100,8 +100,8 @@ describe('browser realtime connection', () => {
     await vi.waitFor(() => expect(socketHarness.io).toHaveBeenCalledTimes(1))
 
     expect(socketHarness.io).toHaveBeenCalledWith('https://api.example.test', expect.objectContaining({
-      transports: ['polling'],
-      upgrade: false,
+      transports: ['websocket', 'polling'],
+      upgrade: true,
       reconnectionAttempts: 10,
       reconnectionDelayMax: 30_000,
     }))

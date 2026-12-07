@@ -13,6 +13,7 @@ import { CoordinatePickerField } from '../components/CoordinatePickerField'
 import { authApi } from '../api/auth'
 import { parseOptionalCoordinates } from '../utils/locationCoordinates'
 import { uploadMimeTypes, validateAndPrepareFiles } from '../utils/fileUploads'
+import '../styles/workspace-registration.scss'
 
 const stepperForms = import.meta.env.VITE_STEPPER_FORMS !== 'false'
 const partnerWizardSteps = ['Business details', 'Vehicles/trucks', 'Documents', 'Contact + phone verification', 'Review']

@@ -1,8 +1,5 @@
 @use 'foundation';
 @use 'site';
-@use 'workspace-groups';
-@use 'admin';
-@use 'operations';
 @use 'order-tracking';
 @use 'shared-ui';
 @use 'reference-pages';
@@ -13,4 +10,3 @@
 @use 'toast';
 @use 'a11y-overrides';
 @use 'marketing';
-@use 'profile-dialog';

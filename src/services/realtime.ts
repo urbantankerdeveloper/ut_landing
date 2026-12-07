@@ -20,7 +20,7 @@ let sharedInvalidationClient: VendorRealtimeClient | null = null
 let invalidationClientConsumers = 0
 
 function configuredSocketTransports(): SocketTransport[] {
-  const configured: string = import.meta.env.VITE_SOCKET_TRANSPORTS?.trim() || 'polling'
+  const configured: string = import.meta.env.VITE_SOCKET_TRANSPORTS?.trim() || 'websocket,polling'
   const transports: SocketTransport[] = configured.split(',').map((value) => {
     const transport = value.trim()
     if (transport !== 'polling' && transport !== 'websocket') throw new Error('VITE_SOCKET_TRANSPORTS must contain polling and/or websocket')
