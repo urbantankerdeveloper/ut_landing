@@ -55,9 +55,16 @@ vi.mock('express-rate-limit', () => ({ default: () => (_req: unknown, _res: unkn
 vi.mock('../services/scaling.js', () => ({ limiterStore: () => undefined }))
 vi.mock('../lib/logger.js', () => ({ logger: { error: vi.fn() } }))
 
-import partnerRouter from './partner.js'
+import partnerRouter, { maxPartnerUploadBytes } from './partner.js'
 
 const CHALLENGE = '11111111-1111-4111-8111-111111111111'
+
+describe('partner upload size limits', () => {
+  it('limits partner images to 5 MB and documents to 10 MB', () => {
+    expect(maxPartnerUploadBytes('image/webp')).toBe(5 * 1024 * 1024)
+    expect(maxPartnerUploadBytes('application/pdf')).toBe(10 * 1024 * 1024)
+  })
+})
 const UPLOAD_BATCH = '33333333-3333-4333-8333-333333333333'
 const APPLICATION_ID = '44444444-4444-4444-8444-444444444444'
 const application = {

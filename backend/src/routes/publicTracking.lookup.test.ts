@@ -71,6 +71,8 @@ describe('public order tracking lookup', () => {
     const app = buildApp()
     const requested = await request(app).post('/api/public/tracking/request-otp').send({ reference: 'ut-100', phone: '9876543210' })
     expect(requested.status).toBe(202)
+    expect(requested.headers['cache-control']).toBe('no-store')
+    expect(requested.headers['referrer-policy']).toBe('no-referrer')
     expect(requested.body.message).toMatch(/if the order reference and phone number match/i)
 
     const verified = await request(app).post('/api/public/tracking/verify-otp').send({
@@ -89,6 +91,7 @@ describe('public order tracking lookup', () => {
     expect(verified.body).not.toHaveProperty('phone')
     expect(verified.body).not.toHaveProperty('address')
     expect(verified.body).not.toHaveProperty('customer_id')
+    expect(verified.headers['cache-control']).toBe('no-store')
   })
 
   it('uses the same request response for unknown order references and rejects invalid verification', async () => {

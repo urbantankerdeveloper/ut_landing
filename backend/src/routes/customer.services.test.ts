@@ -58,4 +58,16 @@ describe('customer service catalog compatibility', () => {
     expect(response.body[0]).toMatchObject({ min_quantity: 2, max_quantity: 12, unit: 'loads' })
     expect(mocks.calls).toEqual(['service_catalog', 'service_types'])
   })
+
+  it('only enables shared catalog caching for requests without credentials', async () => {
+    const app = buildApp()
+    const anonymous = await request(app).get('/services')
+    const authenticated = await request(app).get('/services').set('Authorization', 'Bearer test-token')
+
+    expect(anonymous.body).toEqual(authenticated.body)
+    expect(anonymous.headers['cache-control']).toBe('public, max-age=30, stale-while-revalidate=120')
+    expect(authenticated.headers['cache-control']).toBe('private, no-store')
+    expect(anonymous.headers.vary).toMatch(/authorization/i)
+    expect(anonymous.headers.vary).toMatch(/cookie/i)
+  })
 })

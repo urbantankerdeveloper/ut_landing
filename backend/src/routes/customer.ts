@@ -22,8 +22,9 @@ import { cachedCatalog } from '../services/catalogCache.js'
 import { limiterStore } from '../services/scaling.js'
 import { isPhoneVerificationRequired, isPhoneVerified, logPhoneVerificationAudit } from '../services/phoneVerification.js'
 import { authenticatedRateLimitKey, requireAuth } from '../middleware/auth.js'
+import { setPublicCacheHeaders } from '../lib/publicCache.js'
 const router = Router()
-const catalogCacheControl = 'private, max-age=30, stale-while-revalidate=120'
+const catalogCacheMaxAgeSeconds = 30
 const quoteLimit = rateLimit({ windowMs: 10 * 60 * 1000, limit: 20, standardHeaders: true, legacyHeaders: false, store: limiterStore('rl:customer:quote:', 'open'), passOnStoreError: true, keyGenerator: (request) => authenticatedRateLimitKey(request, () => request.authUser!.id), message: { error: 'Too many quote requests. Try again later.' } })
 const phoneVerificationWindowMs = 15 * 60 * 1000
 function recentVerificationCutoff() { return new Date(Date.now() - phoneVerificationWindowMs).toISOString() }
@@ -124,21 +125,21 @@ async function loadOffers() {
 router.get('/services', async (_request, response) => {
   try {
     const services = await cachedCatalog('customer.services', loadServices)
-    response.setHeader('Cache-Control', catalogCacheControl)
+    setPublicCacheHeaders(_request, response, catalogCacheMaxAgeSeconds, 120)
     response.json(services)
   } catch (error) {
     return databaseFailure(response, 'customer.database_error', error, 500)
   }
 })
 // Offers filter on the current time. The 60 s TTL means an offer can stay listed up to 60 s after valid_until (accepted by product).
-router.get('/pricing', (_request, response) => {
-  response.setHeader('Cache-Control', catalogCacheControl)
+router.get('/pricing', (request, response) => {
+  setPublicCacheHeaders(request, response, catalogCacheMaxAgeSeconds, 120)
   response.json({ gstPercentage: GST_PERCENTAGE, gstRate: GST_RATE, testPricingPerServicePaise: testPricingPerServicePaise() })
 })
-router.get('/offers', async (_request, response) => {
+router.get('/offers', async (request, response) => {
   try {
     const offers = await cachedCatalog('customer.offers', loadOffers, 60_000)
-    response.setHeader('Cache-Control', catalogCacheControl)
+    setPublicCacheHeaders(request, response, catalogCacheMaxAgeSeconds, 120)
     response.json(offers)
   } catch (error) {
     return databaseFailure(response, 'customer.database_error', error, 500)

@@ -14,13 +14,17 @@ import { sendTemplateWhatsApp } from '../services/whatsapp.js'
 import { logger } from '../lib/logger.js'
 
 const router = Router()
+router.use((_request, response, next) => {
+  response.setHeader('Cache-Control', 'no-store')
+  response.setHeader('Referrer-Policy', 'no-referrer')
+  next()
+})
 const requestTrackingOtpLimit = rateLimit({
   windowMs: 10 * 60 * 1000,
   limit: 10,
   standardHeaders: true,
   legacyHeaders: false,
-  store: limiterStore('rl:public-tracking:otp-request:', 'open'),
-  passOnStoreError: true,
+  store: limiterStore('rl:public-tracking:otp-request:', 'memory'),
   message: { error: 'Too many tracking verification requests. Try again later.' },
 })
 const verifyTrackingOtpLimit = rateLimit({
@@ -28,9 +32,16 @@ const verifyTrackingOtpLimit = rateLimit({
   limit: 20,
   standardHeaders: true,
   legacyHeaders: false,
-  store: limiterStore('rl:public-tracking:otp-verify:', 'open'),
-  passOnStoreError: true,
+  store: limiterStore('rl:public-tracking:otp-verify:', 'memory'),
   message: { error: 'Too many tracking verification attempts. Try again later.' },
+})
+const publicTrackingReadLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  store: limiterStore('rl:public-tracking:read:', 'memory'),
+  message: { error: 'Too many tracking requests. Try again later.' },
 })
 const orderReferenceSchema = z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9-]+$/).transform((value) => value.toUpperCase())
 const phoneSchema = z.string().regex(/^\d{10}$/)
@@ -270,7 +281,7 @@ router.post('/tracking/verify-otp', verifyTrackingOtpLimit, async (request, resp
   response.json({ ...tracking.tracking, ...access })
 })
 
-router.post('/tracking/details', async (request, response) => {
+router.post('/tracking/details', publicTrackingReadLimit, async (request, response) => {
   response.setHeader('Cache-Control', 'no-store')
   const parsed = trackingDetailsSchema.safeParse(request.body)
   if (!parsed.success) return response.status(401).json({ error: 'Tracking access has expired. Verify your phone number again.' })
@@ -289,8 +300,9 @@ router.post('/tracking/details', async (request, response) => {
   response.json(tracking.tracking)
 })
 
-router.get('/tracking/:token', async (request, response) => {
+router.get('/tracking/:token', publicTrackingReadLimit, async (request, response) => {
   const token = request.params.token
+  if (typeof token !== 'string') return response.status(404).json({ error: 'Tracking link not found' })
   if (!/^[A-Za-z0-9_-]{40,60}$/.test(token)) return response.status(404).json({ error: 'Tracking link not found' })
 
   const { data: booking, error: bookingError } = await supabase

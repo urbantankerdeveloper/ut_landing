@@ -43,8 +43,12 @@ vi.mock('../supabase.js', () => ({
 }))
 vi.mock('../middleware/auth.js', () => ({
   requireAuth: (_request: object, _response: unknown, next: () => void) => next(),
-  requireRole: () => (request: object, _response: unknown, next: () => void) => {
-    Object.assign(request, { authUser: { id: 'admin-test-id' } })
+  requireRole: (...roles: string[]) => (request: object, response: {
+    status: (code: number) => { json: (body: { error: string }) => void }
+  }, next: () => void) => {
+    const role = (request as { headers?: Record<string, string | undefined> }).headers?.['x-test-role'] ?? 'admin'
+    if (!roles.includes(role)) return response.status(403).json({ error: 'Insufficient permissions' })
+    Object.assign(request, { authUser: { id: 'admin-test-id' }, profile: { role } })
     next()
   },
 }))
@@ -138,6 +142,33 @@ describe('GET /partner-applications/:id/history', () => {
   it('rejects invalid application identifiers before querying the database', async () => {
     const response = await request(buildApp()).get('/partner-applications/not-a-uuid/history')
     expect(response.status).toBe(400)
+    expect(mocks.respond).not.toHaveBeenCalled()
+  })
+})
+
+describe('admin management access', () => {
+  it('limits dispatcher vendor lookup to assignment fields', async () => {
+    mocks.respond.mockImplementation((table) => table === 'vendors'
+      ? { data: [{ id: 'vendor-1', business_name: 'Local Tankers', verification: 'approved', is_online: true, owner_profile_id: 'private-owner-id', phone_e164: '9876543210' }], error: null }
+      : { data: [], error: null })
+    const response = await request(buildApp()).get('/vendors').set('x-test-role', 'dispatcher')
+
+    expect(response.status).toBe(200)
+    expect(response.body).toEqual([{
+      id: 'vendor-1',
+      name: 'Local Tankers',
+      business_name: 'Local Tankers',
+      status: 'approved',
+      verification: 'approved',
+      is_online: true,
+    }])
+    expect(mocks.respond).not.toHaveBeenCalledWith('profiles', expect.anything())
+  })
+
+  it('does not expose customer records to dispatchers', async () => {
+    const response = await request(buildApp()).get('/customers').set('x-test-role', 'dispatcher')
+
+    expect(response.status).toBe(403)
     expect(mocks.respond).not.toHaveBeenCalled()
   })
 })

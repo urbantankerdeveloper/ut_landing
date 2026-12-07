@@ -17,7 +17,20 @@ const legacyRouterAuth = (request: express.Request, response: express.Response, 
 const adminOnly = requireRole('admin')
 const router = Router(); router.use(legacyRouterAuth, requireRole('admin', 'dispatcher'))
 router.get('/orders', async (request, response) => { const page = Math.max(1, Number(request.query.page ?? 1)); const pageSize = Math.min(100, Math.max(1, Number(request.query.pageSize ?? 25))); const from = (page - 1) * pageSize; const to = from + pageSize - 1; let query = supabase.from('bookings').select('*', { count: 'exact' }).order('created_at', { ascending: false }).range(from, to); if (typeof request.query.status === 'string') query = query.eq('status', request.query.status); if (typeof request.query.service === 'string') query = query.eq('service_code', request.query.service); if (typeof request.query.vendorId === 'string') query = query.eq('vendor_id', request.query.vendorId); if (request.query.assigned === 'true') query = query.not('vendor_id', 'is', null); if (request.query.assigned === 'false') query = query.is('vendor_id', null); if (typeof request.query.from === 'string') query = query.gte('scheduled_for', `${request.query.from}T00:00:00.000Z`); if (typeof request.query.to === 'string') query = query.lte('scheduled_for', `${request.query.to}T23:59:59.999Z`); const { data, error, count } = await query; if (error) return databaseFailure(response, 'admin.database_error', error, 500); response.json({ rows: data ?? [], page, pageSize, total: count ?? 0 }) })
-router.get('/vendors', async (_request, response) => {
+router.get('/vendors', async (request, response) => {
+  if (request.profile?.role === 'dispatcher') {
+    const { data, error } = await supabase.from('vendors').select('id,business_name,verification,is_online').order('created_at', { ascending: false })
+    if (error) return databaseFailure(response, 'admin.vendor_list_failed', error, 500)
+    return response.json((data ?? []).map((vendor) => ({
+      id: vendor.id,
+      name: vendor.business_name,
+      business_name: vendor.business_name,
+      status: vendor.verification,
+      verification: vendor.verification,
+      is_online: vendor.is_online,
+    })))
+  }
+  if (request.profile?.role !== 'admin') return response.status(403).json({ error: 'Insufficient permissions' })
   const [vendorsResult, profilesResult] = await Promise.all([
     supabase.from('vendors').select('*').order('created_at', { ascending: false }),
     supabase.from('profiles').select('id,full_name,phone_e164,role,created_at').eq('role', 'vendor').order('created_at', { ascending: false }),
@@ -44,7 +57,7 @@ router.get('/vendors', async (_request, response) => {
   }))
   response.json([...vendors, ...accountRows])
 })
-router.get('/vendors/:id', async (request, response) => { const { data, error } = await supabase.from('vendors').select('*, vehicles(*), drivers(*)').eq('id', request.params.id).single(); if (error || !data) return response.status(404).json({ error: 'Vendor not found' }); response.json(data) })
+router.get('/vendors/:id', adminOnly, async (request, response) => { const { data, error } = await supabase.from('vendors').select('*, vehicles(*), drivers(*)').eq('id', request.params.id).single(); if (error || !data) return response.status(404).json({ error: 'Vendor not found' }); response.json(data) })
 router.get('/customers/:id/selfie', requireRole('admin'), async (request, response) => {
   const { data: profile, error } = await supabase.from('profiles').select('selfie_path').eq('id', request.params.id).maybeSingle()
   if (error) return databaseFailure(response, 'admin.database_error', error, 500)
@@ -55,9 +68,19 @@ router.get('/customers/:id/selfie', requireRole('admin'), async (request, respon
   if (auditError) return response.status(500).json({ error: 'Selfie access could not be recorded' })
   response.json({ url: signed.signedUrl, expiresInSeconds: 300 })
 })
-router.get('/customers', async (request, response) => { const listRange = listWindow(request.query); const { data, error, count } = await supabase.from('profiles').select('id,full_name,phone_e164,role,created_at', exactCount(listRange)).eq('role', 'customer').order('created_at', { ascending: false }).range(listRange.from, listRange.to); if (error) return databaseFailure(response, 'admin.database_error', error, 500); sendList(response, listRange, data ?? [], count) })
-router.get('/customers/:id', async (request, response) => { const { data: profile, error } = await supabase.from('profiles').select('id,full_name,phone_e164,role,created_at').eq('id', request.params.id).eq('role', 'customer').single(); if (error || !profile) return response.status(404).json({ error: 'Customer not found' }); const { data: bookings, error: bookingError } = await supabase.from('bookings').select('*').eq('customer_id', request.params.id).order('created_at', { ascending: false }); if (bookingError) return databaseFailure(response, 'admin.database_error', bookingError, 500); response.json({ ...profile, bookings: bookings ?? [] }) })
-router.patch('/customers/:id', async (request, response) => { const parsed = z.object({ name: z.string().min(2).optional(), phone: z.string().min(10).max(16).optional() }).safeParse(request.body); const phoneE164 = parsed.success && parsed.data.phone !== undefined ? toE164IndianMobile(parsed.data.phone) : undefined; if (!parsed.success || (parsed.data.phone !== undefined && !phoneE164)) return response.status(400).json({ error: 'Invalid customer update' }); const { data, error } = await supabase.from('profiles').update(Object.fromEntries(Object.entries({ full_name: parsed.data.name, phone_e164: phoneE164 }).filter(([, value]) => value !== undefined))).eq('id', request.params.id).eq('role', 'customer').select().single(); if (error) return databaseFailure(response, 'admin.customer_update_failed', error, 400); await invalidateAuthProfile(request.params.id); response.json(data) })
+router.get('/customers', adminOnly, async (request, response) => { const listRange = listWindow(request.query); const { data, error, count } = await supabase.from('profiles').select('id,full_name,phone_e164,role,created_at', exactCount(listRange)).eq('role', 'customer').order('created_at', { ascending: false }).range(listRange.from, listRange.to); if (error) return databaseFailure(response, 'admin.database_error', error, 500); sendList(response, listRange, data ?? [], count) })
+router.get('/customers/:id', adminOnly, async (request, response) => { const { data: profile, error } = await supabase.from('profiles').select('id,full_name,phone_e164,role,created_at').eq('id', request.params.id).eq('role', 'customer').single(); if (error || !profile) return response.status(404).json({ error: 'Customer not found' }); const { data: bookings, error: bookingError } = await supabase.from('bookings').select('*').eq('customer_id', request.params.id).order('created_at', { ascending: false }); if (bookingError) return databaseFailure(response, 'admin.database_error', bookingError, 500); response.json({ ...profile, bookings: bookings ?? [] }) })
+router.patch('/customers/:id', adminOnly, async (request, response) => {
+  const customerId = request.params.id
+  if (typeof customerId !== 'string') return response.status(400).json({ error: 'Invalid customer update' })
+  const parsed = z.object({ name: z.string().min(2).optional(), phone: z.string().min(10).max(16).optional() }).safeParse(request.body)
+  const phoneE164 = parsed.success && parsed.data.phone !== undefined ? toE164IndianMobile(parsed.data.phone) : undefined
+  if (!parsed.success || (parsed.data.phone !== undefined && !phoneE164)) return response.status(400).json({ error: 'Invalid customer update' })
+  const { data, error } = await supabase.from('profiles').update(Object.fromEntries(Object.entries({ full_name: parsed.data.name, phone_e164: phoneE164 }).filter(([, value]) => value !== undefined))).eq('id', customerId).eq('role', 'customer').select().single()
+  if (error) return databaseFailure(response, 'admin.customer_update_failed', error, 400)
+  await invalidateAuthProfile(customerId)
+  response.json(data)
+})
 router.delete('/customers/:id', adminOnly, async (request, response) => {
   const { data: profile, error: profileError } = await supabase.from('profiles').select('selfie_path').eq('id', request.params.id).maybeSingle()
   if (profileError) return databaseFailure(response, 'admin.customer_lookup_failed', profileError, 500)

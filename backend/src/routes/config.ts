@@ -2,11 +2,12 @@ import { Router } from 'express'
 import { config } from '../config.js'
 import { databaseFailure } from '../lib/httpErrors.js'
 import { getManualAssignmentModeEnabled } from '../services/manualAssignmentMode.js'
+import { setPublicCacheHeaders } from '../lib/publicCache.js'
 
 const router = Router()
 
-router.get('/flags', async (_request, response) => {
-  response.setHeader('Cache-Control', 'private, max-age=60')
+router.get('/flags', async (request, response) => {
+  setPublicCacheHeaders(request, response, 60)
   try {
     response.json({
       ...config.featureFlags,

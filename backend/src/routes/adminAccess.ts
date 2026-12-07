@@ -17,8 +17,7 @@ const requestLimit = rateLimit({
   limit: 10,
   standardHeaders: true,
   legacyHeaders: false,
-  store: limiterStore('rl:admin-access-request:', 'open'),
-  passOnStoreError: true,
+  store: limiterStore('rl:admin-access-request:', 'memory'),
   message: { error: 'Too many admin access requests. Try again later.' },
 })
 const phone = z.string().regex(/^\d{10}$/)

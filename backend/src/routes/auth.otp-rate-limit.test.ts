@@ -103,4 +103,15 @@ describe('OTP request rate limits', () => {
     expect(fifthIpRequest.status).toBe(429)
     expect(fifthIpRequest.body.error).toContain('Too many OTP requests')
   })
+
+  it('limits guest OTP verification attempts', async () => {
+    const app = buildApp()
+    for (let attempt = 0; attempt < 20; attempt++) {
+      expect((await request(app).post('/guest/verify-otp').send({})).status).toBe(400)
+    }
+
+    const denied = await request(app).post('/guest/verify-otp').send({})
+    expect(denied.status).toBe(429)
+    expect(denied.body.error).toContain('verification attempts')
+  })
 })

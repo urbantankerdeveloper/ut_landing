@@ -11,8 +11,8 @@ import { optionalAuth } from '../middleware/auth.js'
 import { isPhoneVerificationRequired, isPhoneVerified } from '../services/phoneVerification.js'
 
 const router = Router()
-const partnerApplicationLimit = rateLimit({ windowMs: 60 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false, store: limiterStore('rl:partner:', 'open'), passOnStoreError: true, message: { error: 'Too many partner applications from this address. Try again later.' } })
-const partnerDocumentUploadLimit = rateLimit({ windowMs: 60 * 60 * 1000, limit: 30, standardHeaders: true, legacyHeaders: false, store: limiterStore('rl:partner-upload:', 'open'), passOnStoreError: true, message: { error: 'Too many document uploads from this address. Try again later.' } })
+const partnerApplicationLimit = rateLimit({ windowMs: 60 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false, store: limiterStore('rl:partner:', 'memory'), message: { error: 'Too many partner applications from this address. Try again later.' } })
+const partnerDocumentUploadLimit = rateLimit({ windowMs: 60 * 60 * 1000, limit: 30, standardHeaders: true, legacyHeaders: false, store: limiterStore('rl:partner-upload:', 'memory'), message: { error: 'Too many document uploads from this address. Try again later.' } })
 const phone = z.string().regex(/^\d{10}$/, 'Enter a valid 10-digit phone number.')
 const allowedServices = z.enum(['Water tanker', 'Sewage suction', 'Drinking water supply', 'Tank and sump cleaning', 'Borewell services', 'RMC mix / ready-mix concrete', 'Empty tanker and bulk-liquid transport', 'Emergency water and sewage'])
 const partnerDocumentPrefix = 'partner-applications/'
@@ -28,6 +28,11 @@ const partnerDocumentExtensions: Record<z.infer<typeof partnerDocumentContentTyp
 }
 const partnerDocumentBucket = 'urban-tanker-documents'
 const maxPartnerDocumentBytes = 10 * 1024 * 1024
+const maxPartnerImageBytes = 5 * 1024 * 1024
+
+export function maxPartnerUploadBytes(contentType: string) {
+  return contentType.startsWith('image/') ? maxPartnerImageBytes : maxPartnerDocumentBytes
+}
 const applicationSchema = z.object({
   businessName: z.string().trim().min(2).max(120),
   partnerType: z.string().trim().min(2).max(60),
@@ -124,6 +129,14 @@ router.post('/documents/signed-url', partnerDocumentUploadLimit, async (request,
     size: z.number().int().positive().max(maxPartnerDocumentBytes),
   }).safeParse(request.body)
   if (!parsed.success) return response.status(400).json({ error: 'Upload an allowed document type up to 10 MB.' })
+  const maxBytes = maxPartnerUploadBytes(parsed.data.contentType)
+  if (parsed.data.size > maxBytes) {
+    return response.status(400).json({
+      error: parsed.data.contentType.startsWith('image/')
+        ? 'Images must be 5 MB or less.'
+        : 'Documents must be 10 MB or less.',
+    })
+  }
   const phoneVerified = await hasRecentVerifiedPhoneChallenge(response, parsed.data.phoneChallengeId, parsed.data.phone)
   if (phoneVerified === null) return
   if (!phoneVerified) return response.status(400).json({ error: 'Verify your mobile number before uploading documents.' })
@@ -151,7 +164,7 @@ router.post('/documents/signed-url', partnerDocumentUploadLimit, async (request,
     logger.error('partner.document_upload_record_failed', { requestId: response.locals.requestId, error: recordError.message })
     return response.status(500).json({ error: 'The document upload could not be recorded. Please try again.' })
   }
-  response.json({ path, token: signed.token, signedUrl: signed.signedUrl, contentType: parsed.data.contentType, maxBytes: maxPartnerDocumentBytes })
+  response.json({ path, token: signed.token, signedUrl: signed.signedUrl, contentType: parsed.data.contentType, maxBytes })
 })
 
 router.post('/applications', partnerApplicationLimit, phoneVerificationAuth, async (request, response) => {

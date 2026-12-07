@@ -62,6 +62,16 @@ const emailOtpEmailLimit = createAuthRateLimit({ windowMs: 15 * minute, limit: 5
 const emailOtpVerifyLimit = createAuthRateLimit({ windowMs: 15 * minute, limit: 20, standardHeaders: true, legacyHeaders: false, store: limiterStore('rl:auth:email-otp-verify:', 'memory'), message: { error: 'Too many verification attempts. Try again later.' } })
 const resendConfirmationLimit = createAuthRateLimit({ windowMs: 60 * minute, limit: 3, standardHeaders: true, legacyHeaders: false, store: limiterStore('rl:auth:resend-confirmation:', 'memory'), keyGenerator: (request) => `resend:${normalizeIdentifier(request.body?.email)}`, handler: (_request, response) => { response.status(202).json({ accepted: true }) } })
 
+const authApiLimit = createAuthRateLimit({
+  windowMs: 15 * minute,
+  limit: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  store: limiterStore('rl:auth:api:', 'memory'),
+  message: { error: 'Too many authentication requests. Try again later.' },
+})
+router.use(authApiLimit)
+
 function normalizeIdentifier(value: unknown) {
   return typeof value === 'string' ? value.trim().toLowerCase() : ''
 }
@@ -630,7 +640,7 @@ router.post('/booking/email-fallback', requireAuth, otpRequestLimit, otpPhoneLim
   })
 })
 
-router.post('/guest/verify-otp', async (request, response) => {
+router.post('/guest/verify-otp', phoneOtpVerifyLimit, async (request, response) => {
   const parsed = z.object({
     challengeId: z.string().uuid().optional(),
     phone: phoneSchema,

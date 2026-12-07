@@ -23,7 +23,7 @@ describe('GET /config/flags', () => {
 
     expect(response.status).toBe(200)
     expect(response.body).toEqual(expect.objectContaining(defaultFeatureFlags))
-    expect(response.headers['cache-control']).toBe('private, max-age=60')
+    expect(response.headers['cache-control']).toBe('public, max-age=60')
     expect(Object.values(response.body).every((value) => typeof value === 'boolean')).toBe(true)
   })
 
@@ -34,5 +34,14 @@ describe('GET /config/flags', () => {
 
     expect(response.status).toBe(200)
     expect(response.body.manual_assignment_mode_enabled).toBe(true)
+  })
+
+  it('disables shared caching when credentials are present', async () => {
+    const response = await request(express().use(configRouter))
+      .get('/flags')
+      .set('Authorization', 'Bearer test-token')
+
+    expect(response.status).toBe(200)
+    expect(response.headers['cache-control']).toBe('private, no-store')
   })
 })

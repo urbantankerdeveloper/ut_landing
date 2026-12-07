@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { uploadRelativePath, uploadTypeMatchesPath } from './uploads.js'
+import { maxUploadBytesForContentType, uploadRelativePath, uploadTypeMatchesPath } from './uploads.js'
 
 describe('uploadRelativePath', () => {
   it('rejects traversal and absolute paths instead of repairing them', () => {
@@ -26,5 +26,14 @@ describe('upload content-type consistency', () => {
   it('rejects mismatched or executable extensions', () => {
     expect(uploadTypeMatchesPath('application/pdf', 'docs/license.exe')).toBe(false)
     expect(uploadTypeMatchesPath('image/png', 'docs/license.pdf')).toBe(false)
+  })
+})
+
+describe('upload size limits', () => {
+  it('limits images to 5 MB while allowing documents up to 10 MB', () => {
+    expect(maxUploadBytesForContentType('image/jpeg')).toBe(5 * 1024 * 1024)
+    expect(maxUploadBytesForContentType('image/png')).toBe(5 * 1024 * 1024)
+    expect(maxUploadBytesForContentType('application/pdf')).toBe(10 * 1024 * 1024)
+    expect(maxUploadBytesForContentType('application/msword')).toBe(10 * 1024 * 1024)
   })
 })
