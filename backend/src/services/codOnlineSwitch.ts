@@ -5,8 +5,14 @@ import { sendPushNotification } from './pushNotifications.js'
 import { sendTemplateWhatsApp, type SmsTemplateKey } from './whatsapp.js'
 import { notifyCustomerOfBookingStatus } from './bookingNotifications.js'
 
-// Statuses before the driver starts the trip, so cash has not been collected yet.
+// Switching an unpaid online booking back to cash is only safe before the trip starts.
 export const codSwitchStatuses: string[] = ['pending_vendor', 'vendor_assigned', 'accepted']
+// A COD booking can be switched to online until delivery is completed.
+export const codToOnlineSwitchStatuses: string[] = [
+  ...codSwitchStatuses,
+  'en_route',
+  'arrived',
+]
 
 type AlertTarget = { id: string; reference: string | null; vendor_id: string | null; driver_id: string | null }
 type Alert = { eventType: string; title: string; detail: string; smsTemplate: SmsTemplateKey }

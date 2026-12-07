@@ -10,7 +10,7 @@ import { generateMissingCustomerInvoices } from '../services/invoices.js'
 import { emitRealtimeToUser, emitRealtimeToVendor } from '../services/realtime.js'
 import { sendPushNotification } from '../services/pushNotifications.js'
 import { isJpeg, selfieBucket, selfieMaxBytes, selfieObjectPath } from '../services/selfie.js'
-import { notifyCustomerOfBooking } from '../services/bookingNotifications.js'
+import { notifyCustomerOfBooking, notifyCustomerOfBookingCreated } from '../services/bookingNotifications.js'
 import { notifyDispatchersOfNewOrder } from '../services/dispatcherNotifications.js'
 import { config } from '../config.js'
 import { getManualAssignmentModeEnabled } from '../services/manualAssignmentMode.js'
@@ -378,6 +378,7 @@ async function createBookingAndNotifications(input: {
   if (result?.booking?.id) notifyNearbyVendors(input.vendors, result.booking, result.created)
   if (result?.booking?.id && result.created) {
     notifyDispatchersOfNewOrder({ bookingId: result.booking.id, reference: result.booking.reference })
+    void notifyCustomerOfBookingCreated(result.booking.id)
   }
   const sendTrackingConfirmation = input.sendTrackingConfirmation
     ?? input.booking.payment_method !== 'gateway'
@@ -432,6 +433,7 @@ async function createMultiServiceBookings(input: {
       bookingId: firstBooking.id,
       reference: firstBooking.order_group_reference ?? firstBooking.reference,
     })
+    void notifyCustomerOfBookingCreated(firstBooking.id)
   }
   const customerPhone = input.data.phone ? toE164IndianMobile(input.data.phone) : null
   if (input.data.paymentMethod !== 'gateway') {

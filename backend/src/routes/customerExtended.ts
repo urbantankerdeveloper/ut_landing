@@ -14,7 +14,7 @@ import { hashOtp } from '../services/otp.js'
 import { listWindow, sendList } from '../lib/listParams.js'
 import { cachedCatalog } from '../services/catalogCache.js'
 import { limiterStore } from '../services/scaling.js'
-import { codSwitchStatuses, notifyRevertedToCash } from '../services/codOnlineSwitch.js'
+import { codSwitchStatuses, codToOnlineSwitchStatuses, notifyRevertedToCash } from '../services/codOnlineSwitch.js'
 import { loadOrderGroup } from '../services/orderGroups.js'
 import { config } from '../config.js'
 import { requireAuth } from '../middleware/auth.js'
@@ -281,19 +281,19 @@ router.post('/orders/:orderId/payment-method/online', async (request, response) 
   if (booking.payment_method === 'gateway') return response.json({ id: booking.id, paymentMethod: 'gateway' })
   if (booking.payment_method !== 'cod') return response.status(409).json({ error: 'Payment method cannot be changed for this booking' })
   if (!config.featureFlags.online_payment_enabled) return response.status(503).json({ error: 'Online payments are currently unavailable. Please choose cash on delivery.' })
-  if (!codSwitchStatuses.includes(booking.status)) return response.status(409).json({ error: 'Online payment can only be chosen before the driver starts the trip' })
+  if (!codToOnlineSwitchStatuses.includes(booking.status)) return response.status(409).json({ error: 'Online payment can only be chosen before delivery is completed' })
   const orderGroup = await loadOrderGroup(booking.id, customerId)
   if (orderGroup.error) return databaseFailure(response, 'customerExtended.database_error', orderGroup.error, 500)
   const bookingIds = orderGroup.data?.tasks.map((task) => task.id) ?? [booking.id]
-  if (orderGroup.data?.tasks.some((task) => !codSwitchStatuses.includes(task.status))) return response.status(409).json({ error: 'Online payment can only be chosen before the driver starts the trip' })
+  if (orderGroup.data?.tasks.some((task) => !codToOnlineSwitchStatuses.includes(task.status))) return response.status(409).json({ error: 'Online payment can only be chosen before delivery is completed' })
   const paymentBookingId = orderGroup.data?.leadId ?? booking.id
   const { data: payment, error: paymentError } = await supabase.from('payments').select('status').eq('booking_id', paymentBookingId).maybeSingle()
   if (paymentError) return databaseFailure(response, 'customerExtended.database_error', paymentError, 500)
   if (payment?.status === 'paid') return response.status(409).json({ error: 'This booking has already been paid' })
   const now = new Date().toISOString()
-  const { data: switched, error: switchError } = await supabase.from('bookings').update({ payment_method: 'gateway', payment_switched_to_online_at: now, updated_at: now }).eq('customer_id', customerId).in('id', bookingIds).eq('payment_method', 'cod').in('status', codSwitchStatuses).select('id').limit(1).maybeSingle()
+  const { data: switched, error: switchError } = await supabase.from('bookings').update({ payment_method: 'gateway', payment_switched_to_online_at: now, updated_at: now }).eq('customer_id', customerId).in('id', bookingIds).eq('payment_method', 'cod').in('status', codToOnlineSwitchStatuses).select('id').limit(1).maybeSingle()
   if (switchError) return databaseFailure(response, 'customerExtended.database_error', switchError, 500)
-  if (!switched) return response.status(409).json({ error: 'Online payment can only be chosen before the driver starts the trip' })
+  if (!switched) return response.status(409).json({ error: 'Online payment can only be chosen before delivery is completed' })
   // A capture can land between the check and the update. Keep it as COD in that case so the driver does not get a conflicting instruction.
   const { data: latest } = await supabase.from('payments').select('status').eq('booking_id', paymentBookingId).maybeSingle()
   if (latest?.status === 'paid') {

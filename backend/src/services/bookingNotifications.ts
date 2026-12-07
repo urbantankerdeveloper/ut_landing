@@ -231,6 +231,29 @@ export async function notifyCustomerOfBooking(phoneE164: string | null | undefin
   }
 }
 
+export async function notifyCustomerOfBookingCreated(bookingId: string) {
+  try {
+    const contact = await loadBookingContact(bookingId)
+    if (!contact?.booking.customer_id) return { queued: false, reason: 'No customer account' }
+    await notifyCustomer({
+      customerId: contact.booking.customer_id,
+      eventType: 'booking_created',
+      title: 'Booking confirmed',
+      detail: `Booking ${contact.reference ?? bookingId} is confirmed. We are finding a vendor.`,
+      bookingId: contact.booking.id,
+      payload: { reference: contact.reference ?? bookingId, status: 'pending_vendor' },
+    })
+    return { queued: true }
+  } catch (error) {
+    logger.warn('booking.push_notification_failed', {
+      bookingId,
+      event: 'booking_created',
+      error: errorMessage(error),
+    })
+    return { queued: false, reason: 'Booking push notification failed' }
+  }
+}
+
 async function notifyBookingConfirmationEmail(
   bookingId: string,
   customerId: string | null,
@@ -345,25 +368,40 @@ export async function notifyCustomerOfBookingStatus(
   try {
     const contact = await loadBookingContact(bookingId)
     if (!contact) return { queued: false, reason: 'Booking not found' }
-    const { token } = await getOrCreateTrackingToken(contact.trackingBookingId)
     const update = customerBookingUpdates[event]
     const reference = contact.reference ?? bookingId
-    const trackingUrl = `${config.FRONTEND_ORIGIN}/track/${token}`
-    const [whatsapp, email] = await Promise.all([
-      notifyCustomerWhatsApp(contact.phone, 'booking_status_update', {
+    const pushPromise = sendBookingStatusPush(contact, bookingId, event, update, reference)
+    let trackingUrl: string | null = null
+    try {
+      const { token } = await getOrCreateTrackingToken(contact.trackingBookingId)
+      trackingUrl = `${config.FRONTEND_ORIGIN}/track/${token}`
+    } catch (error) {
+      logger.warn('booking.status_tracking_link_failed', {
+        bookingId,
+        event,
+        error: errorMessage(error),
+      })
+    }
+    const [push, whatsapp, email] = await Promise.all([
+      pushPromise,
+      trackingUrl
+        ? notifyCustomerWhatsApp(contact.phone, 'booking_status_update', {
         reference,
         status: update.status,
         detail: update.detail,
         trackingUrl,
-      }),
-      notifyCustomerEmail(bookingId, contact.booking.customer_id, bookingStatusEmailTemplates[event], {
+          })
+        : Promise.resolve({ queued: false, reason: 'Tracking link unavailable' }),
+      trackingUrl
+        ? notifyCustomerEmail(bookingId, contact.booking.customer_id, bookingStatusEmailTemplates[event], {
         reference,
         status: update.status,
         detail: update.detail,
         trackingUrl,
-      }, event, contact.booking.customer_email),
+          }, event, contact.booking.customer_email)
+        : Promise.resolve({ queued: false, reason: 'Tracking link unavailable' }),
     ])
-    return { queued: whatsapp.queued || email.queued, whatsapp, email }
+    return { queued: push.queued || whatsapp.queued || email.queued, push, whatsapp, email }
   } catch (error) {
     logger.warn('booking.status_notification_failed', {
       bookingId,
@@ -371,6 +409,61 @@ export async function notifyCustomerOfBookingStatus(
       error: errorMessage(error),
     })
     return { queued: false, reason: 'Booking status notification failed' }
+  }
+}
+
+export async function notifyCustomerOfBookingPushStatus(
+  bookingId: string,
+  event: CustomerBookingUpdate,
+) {
+  try {
+    const contact = await loadBookingContact(bookingId)
+    if (!contact) return { queued: false, reason: 'Booking not found' }
+    const update = customerBookingUpdates[event]
+    return sendBookingStatusPush(
+      contact,
+      bookingId,
+      event,
+      update,
+      contact.reference ?? bookingId,
+    )
+  } catch (error) {
+    logger.warn('booking.push_notification_failed', {
+      bookingId,
+      event,
+      error: errorMessage(error),
+    })
+    return { queued: false, reason: 'Booking push notification failed' }
+  }
+}
+
+async function sendBookingStatusPush(
+  contact: NonNullable<Awaited<ReturnType<typeof loadBookingContact>>>,
+  bookingId: string,
+  event: CustomerBookingUpdate,
+  update: { status: string; detail: string },
+  reference: string,
+) {
+  if (!contact.booking.customer_id) {
+    return { queued: false, reason: 'No customer account' }
+  }
+  try {
+    await notifyCustomer({
+      customerId: contact.booking.customer_id,
+      eventType: `booking_${event}`,
+      title: update.status,
+      detail: update.detail,
+      bookingId: contact.booking.id,
+      payload: { reference, status: event },
+    })
+    return { queued: true }
+  } catch (error) {
+    logger.warn('booking.push_notification_failed', {
+      bookingId,
+      event,
+      error: errorMessage(error),
+    })
+    return { queued: false, reason: 'Booking push notification failed' }
   }
 }
 

@@ -5,7 +5,7 @@ import { requireAuth, requireRole } from '../middleware/auth.js'
 import { supabase } from '../supabase.js'
 import { emitBookingLifecycleEvent, emitRealtime, emitRealtimeToBooking, emitRealtimeToUser, emitRealtimeToVendor } from '../services/realtime.js'
 import { notifyCustomer } from '../services/customerNotifications.js'
-import { notifyCustomerOfAssignment, notifyCustomerOfBookingStatus, notifyCustomerOfBookingWhatsApp } from '../services/bookingNotifications.js'
+import { notifyCustomerOfAssignment, notifyCustomerOfBookingPushStatus, notifyCustomerOfBookingStatus, notifyCustomerOfBookingWhatsApp } from '../services/bookingNotifications.js'
 import { transitionBooking, type BookingStatus } from '../services/bookingLifecycle.js'
 import { analyticsEventNames, recordAnalyticsEvent } from '../lib/analytics.js'
 import { failure } from '../lib/httpErrors.js'
@@ -251,6 +251,7 @@ async function handleVendorOrderTransition(request: Request, response: Response)
     await markOtherVendorOffersTaken(current.id, vendor, current.reference)
     await shareAssignment(data as Record<string, unknown>)
   } else if (requestedStatus === 'delivered') {
+    void notifyCustomerOfBookingPushStatus(current.id, 'delivered')
     void notifyCustomerOfBookingWhatsApp(current.id, 'delivery_confirmation', {
       reference: current.reference ?? current.id,
     })

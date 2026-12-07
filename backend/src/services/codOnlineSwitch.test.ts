@@ -211,13 +211,27 @@ describe('POST /orders/:orderId/payment-method/online', () => {
     expect(updatePayloads('bookings')).toHaveLength(0)
   })
 
-  it('rejects a switch once the driver has started the trip', async () => {
-    setResults('bookings', { data: { id: BOOKING_ID, status: 'en_route', payment_method: 'cod' }, error: null })
+  it('rejects a switch after delivery is complete', async () => {
+    setResults('bookings', { data: { id: BOOKING_ID, status: 'delivered', payment_method: 'cod' }, error: null })
 
     const response = await request(app()).post(switchRoute)
 
     expect(response.status).toBe(409)
     expect(updatePayloads('bookings')).toHaveLength(0)
+  })
+
+  it.each(['en_route', 'arrived'])('allows online payment while status is %s', async (status) => {
+    setResults('bookings', {
+      data: { id: BOOKING_ID, status, payment_method: 'cod' },
+      error: null,
+    }, { data: { id: BOOKING_ID }, error: null })
+    setResults('payments', { data: { status: 'pending' }, error: null }, { data: { status: 'pending' }, error: null })
+
+    const response = await request(app()).post(switchRoute)
+
+    expect(response.status).toBe(200)
+    expect(response.body).toEqual({ id: BOOKING_ID, paymentMethod: 'gateway' })
+    expect(updatePayloads('bookings')[0]).toMatchObject({ payment_method: 'gateway' })
   })
 
   it('rejects a switch when the booking is already paid', async () => {

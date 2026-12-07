@@ -86,6 +86,8 @@ vi.mock('./trackingTokens.js', () => ({
 
 import {
   notifyCustomerOfAssignment,
+  notifyCustomerOfBookingCreated,
+  notifyCustomerOfBookingPushStatus,
   notifyCustomerOfBooking,
   notifyCustomerOfBookingStatus,
   notifyCustomerOfBookingWhatsApp,
@@ -197,6 +199,19 @@ describe('notifyCustomerOfAssignment', () => {
     )
   })
 
+  it('creates one booking-created customer notification for an account booking', async () => {
+    await notifyCustomerOfBookingCreated('booking-1')
+
+    expect(mocks.notifyCustomer).toHaveBeenCalledWith({
+      customerId: 'customer-1',
+      eventType: 'booking_created',
+      title: 'Booking confirmed',
+      detail: 'Booking UT-100 is confirmed. We are finding a vendor.',
+      bookingId: 'booking-1',
+      payload: { reference: 'UT-100', status: 'pending_vendor' },
+    })
+  })
+
   it('claims and sends one group confirmation using the group reference and lead tracking link', async () => {
     mocks.rows.bookings = {
       data: {
@@ -252,6 +267,13 @@ describe('notifyCustomerOfAssignment', () => {
   ] as const)('uses the %s email for that booking status', async (event, template) => {
     await notifyCustomerOfBookingStatus('booking-1', event)
 
+    expect(mocks.notifyCustomer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        customerId: 'customer-1',
+        eventType: `booking_${event}`,
+        bookingId: 'booking-1',
+      }),
+    )
     expect(mocks.sendTemplateEmail).toHaveBeenCalledWith(
       template,
       'customer@example.com',
@@ -259,9 +281,32 @@ describe('notifyCustomerOfAssignment', () => {
     )
   })
 
+  it('still sends the status push if a tracking link cannot be created', async () => {
+    mocks.getOrCreateTrackingToken.mockRejectedValue(new Error('Tracking unavailable'))
+
+    await notifyCustomerOfBookingStatus('booking-1', 'en_route')
+
+    expect(mocks.notifyCustomer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: 'booking_en_route',
+        bookingId: 'booking-1',
+      }),
+    )
+    expect(mocks.sendTemplateWhatsApp).not.toHaveBeenCalled()
+    expect(mocks.sendTemplateEmail).not.toHaveBeenCalled()
+  })
+
   it('sends status updates to the booking phone with its stable tracking link', async () => {
     await notifyCustomerOfBookingStatus('booking-1', 'en_route')
 
+    expect(mocks.notifyCustomer).toHaveBeenCalledWith({
+      customerId: 'customer-1',
+      eventType: 'booking_en_route',
+      title: 'Tanker on the way',
+      detail: 'Your tanker is on the way to the delivery location.',
+      bookingId: 'booking-1',
+      payload: { reference: 'UT-100', status: 'en_route' },
+    })
     expect(mocks.sendTemplateWhatsApp).toHaveBeenCalledWith(
       'booking_status_update',
       '+919123456789',
@@ -282,6 +327,20 @@ describe('notifyCustomerOfAssignment', () => {
         trackingUrl: 'https://urban-tanker.example/track/track-token',
       },
     )
+  })
+
+  it('pushes delivery status without duplicating delivery email or WhatsApp messages', async () => {
+    await notifyCustomerOfBookingPushStatus('booking-1', 'delivered')
+
+    expect(mocks.notifyCustomer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: 'booking_delivered',
+        title: 'Delivery complete',
+        bookingId: 'booking-1',
+      }),
+    )
+    expect(mocks.sendTemplateWhatsApp).not.toHaveBeenCalled()
+    expect(mocks.sendTemplateEmail).not.toHaveBeenCalled()
   })
 
   it('uses one group lead reference and tracking link for every grouped booking event', async () => {
