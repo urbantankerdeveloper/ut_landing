@@ -1,4 +1,55 @@
+@use '../theme/colors';
+
 @use 'skeleton';
 @use 'fixed-header';
 @use 'accessibility';
 @use 'responsive';
+
+.modal-backdrop-new {
+  position: fixed;
+  z-index: 80;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(10, 42, 47, .6);
+  backdrop-filter: blur(4px);
+}
+
+.modal-new {
+  position: relative;
+  width: min(100%, 500px);
+  max-height: calc(100vh - 40px);
+  padding: 30px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  background: #fff;
+  border-radius: 18px;
+  box-shadow: 0 22px 60px rgba(16, 52, 58, .24);
+}
+
+.modal-new h2 {
+  margin: 0 0 20px;
+  font-size: 28px;
+  letter-spacing: -1px;
+}
+
+.modal-close-new {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  color: colors.$muted;
+  background: #f0f6f6;
+  border: 0;
+  border-radius: 50%;
+}
+
+@media (max-width: 760px) {
+  .modal-new {
+    padding: 25px 20px;
+  }
+}
