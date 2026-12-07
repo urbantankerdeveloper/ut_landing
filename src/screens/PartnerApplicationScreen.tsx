@@ -12,6 +12,7 @@ import { PhoneVerifyDialog } from '../components/PhoneVerifyDialog'
 import { CoordinatePickerField } from '../components/CoordinatePickerField'
 import { authApi } from '../api/auth'
 import { parseOptionalCoordinates } from '../utils/locationCoordinates'
+import { uploadMimeTypes, validateAndPrepareFiles } from '../utils/fileUploads'
 
 const stepperForms = import.meta.env.VITE_STEPPER_FORMS !== 'false'
 const partnerWizardSteps = ['Business details', 'Vehicles/trucks', 'Documents', 'Contact + phone verification', 'Review']
@@ -45,6 +46,7 @@ export default function PartnerApplicationScreen() {
   const submittedRef = useRef(submitted)
   const [reviewValues, setReviewValues] = useState<Record<string, string>>({})
   const [reviewDocumentNamesByVehicle, setReviewDocumentNamesByVehicle] = useState<string[][]>([])
+  const [documentUploadError, setDocumentUploadError] = useState<string | null>(null)
   useEffect(() => {
     submittedRef.current = submitted
   }, [submitted])
@@ -108,6 +110,19 @@ export default function PartnerApplicationScreen() {
   }
   function editVendorStep(targetStep: number) {
     if (targetStep < applicationStep) window.history.go(targetStep - applicationStep)
+  }
+  async function validatePartnerDocuments(input: HTMLInputElement) {
+    const allFiles = formRef.current
+      ? Array.from(formRef.current.querySelectorAll<HTMLInputElement>('input[type="file"]'))
+        .flatMap((element) => Array.from(element.files ?? []))
+      : []
+    try {
+      await validateAndPrepareFiles(allFiles, uploadMimeTypes.documents)
+      setDocumentUploadError(null)
+    } catch (error) {
+      setDocumentUploadError(error instanceof Error ? error.message : p.messages.submitFailed)
+      input.value = ''
+    }
   }
 
   async function requestPhoneOtp() {
@@ -188,7 +203,21 @@ export default function PartnerApplicationScreen() {
       files: data.getAll(`vehicleDocuments-${index}`).filter((file): file is File => file instanceof File && file.name.length > 0),
     }))
     const files = vehicleForms.flatMap((vehicle) => vehicle.files)
-    if (files.length > 10) { notifyError(p.messages.tooManyDocuments); return }
+    if (files.length > 10) {
+      setDocumentUploadError(p.messages.tooManyDocuments)
+      notifyError(p.messages.tooManyDocuments)
+      return
+    }
+    let preparedFiles: File[]
+    try {
+      preparedFiles = await validateAndPrepareFiles(files, uploadMimeTypes.documents)
+      setDocumentUploadError(null)
+    } catch (error) {
+      setDocumentUploadError(error instanceof Error ? error.message : p.messages.submitFailed)
+      return
+    }
+    const preparedFilesByOriginal = new Map<File, File>()
+    files.forEach((file, index) => preparedFilesByOriginal.set(file, preparedFiles[index]))
     submitInProgress.current = true
     setIsSubmitting(true)
     try {
@@ -198,13 +227,15 @@ export default function PartnerApplicationScreen() {
       for (const vehicle of vehicleForms) {
         const vehicleDocuments: PartnerDocument[] = []
         for (const file of vehicle.files) {
+          const preparedFile = preparedFilesByOriginal.get(file)
+          if (!preparedFile) throw new Error(p.messages.submitFailed)
           let document: PartnerDocument
           if (otpEnabled) {
             if (!phoneChallengeId) throw new Error(p.messages.otpVerifyFailed)
-            document = await partnerApi.uploadDocument(file, applicationId, phoneChallengeId, phone)
+            document = await partnerApi.uploadDocument(preparedFile, applicationId, phoneChallengeId, phone)
           } else {
-            const signed = await fileUpload.upload(file, 'partner-applications', applicationId)
-            document = { path: signed.path, type: file.type || 'application/octet-stream' }
+            const signed = await fileUpload.upload(preparedFile, 'partner-applications', applicationId)
+            document = { path: signed.path, type: preparedFile.type }
           }
           documents.push(document)
           vehicleDocuments.push(document)
@@ -408,7 +439,7 @@ export default function PartnerApplicationScreen() {
                   <label className="partner-field">{p.fields.serviceCategory.label}<select name={`vehicleService-${index}`} required defaultValue=""><option value="" disabled>{p.fields.serviceCategory.placeholder}</option>{selectedServices.map((service) => <option key={service}>{service}</option>)}</select></label>
                   <Field label={p.fields.capacity.label} name={`vehicleCapacity-${index}`} placeholder={p.fields.capacity.placeholder} required />
                   <label className="partner-field">{p.fields.availability.label}<select name={`vehicleAvailability-${index}`} defaultValue={p.options.availability[0].label}>{p.options.availability.map((option) => <option key={option.label}>{option.label}</option>)}</select></label>
-                  {!stepperForms && <label className="partner-field">{p.fields.documents.label}<input name={`vehicleDocuments-${index}`} type="file" multiple accept="image/jpeg,image/png,image/webp,.pdf,.doc,.docx" /><small>{p.fields.documents.hint}</small></label>}
+                  {!stepperForms && <label className="partner-field">{p.fields.documents.label}<input name={`vehicleDocuments-${index}`} type="file" multiple accept="image/jpeg,image/png,image/webp,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.jpg,.jpeg,.png,.webp,.pdf,.doc,.docx" onChange={(event) => void validatePartnerDocuments(event.currentTarget)} /><small>{p.fields.documents.hint}</small>{documentUploadError && <small role="alert">{documentUploadError}</small>}</label>}
                 </div>
               </fieldset>)}
             </div>
@@ -424,7 +455,7 @@ export default function PartnerApplicationScreen() {
               <div className="partner-vehicle-list">
                 {vehicles.map((vehicle, index) => <fieldset className="partner-vehicle-card" key={vehicle.id}>
                   <legend>Vehicle {index + 1}</legend>
-                  <label className="partner-field">{p.fields.documents.label}<input name={`vehicleDocuments-${index}`} type="file" multiple accept="image/jpeg,image/png,image/webp,.pdf,.doc,.docx" /><small>{p.fields.documents.hint}</small></label>
+                  <label className="partner-field">{p.fields.documents.label}<input name={`vehicleDocuments-${index}`} type="file" multiple accept="image/jpeg,image/png,image/webp,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.jpg,.jpeg,.png,.webp,.pdf,.doc,.docx" onChange={(event) => void validatePartnerDocuments(event.currentTarget)} /><small>{p.fields.documents.hint}</small>{documentUploadError && <small role="alert">{documentUploadError}</small>}</label>
                 </fieldset>)}
               </div>
             </section>

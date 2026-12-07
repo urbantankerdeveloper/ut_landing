@@ -26,6 +26,6 @@ export const authApi = {
   verifySignupEmail: (payload: { email: string; challengeId: string; otp: string; name: string; phone?: string; phoneChallengeId?: string; phoneOtp?: string }) => apiFetch<SignupVerificationResponse>('/auth/email/verify-otp', { method: 'POST', silent: true, body: JSON.stringify(payload) }),
   passwordReset: (email: string) => apiFetch<{ accepted: boolean }>('/auth/password-reset', { method: 'POST', body: JSON.stringify({ email }) }),
   passwordUpdate: (accessToken: string, password: string) => apiFetch<{ updated: boolean }>('/auth/password-update', { method: 'POST', body: JSON.stringify({ accessToken, password }) }),
-  refresh: () => apiFetch<AuthResponse>('/auth/refresh', { method: 'POST', silent: true }),
+  refresh: (signal?: AbortSignal) => apiFetch<AuthResponse>('/auth/refresh', { method: 'POST', silent: true, signal }),
   logout: () => apiFetch<void>('/auth/logout', { method: 'POST', silent: true }),
 }

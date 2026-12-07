@@ -3,6 +3,7 @@ import { ArrowRight, Check, ImagePlus, Plus, Truck, UserRound } from 'lucide-rea
 import { Modal } from '../components/Modal'
 import { demoDataEnabled } from '../constants/demo'
 import { workspaceContent as w } from '../content/workspace'
+import { uploadMimeTypes, validateAndPrepareFiles } from '../utils/fileUploads'
 
 type ResourceKind = 'vehicle' | 'driver'
 type Resource = { id: number; name: string; detail: string; active: boolean }
@@ -15,18 +16,49 @@ export function ResourcePanel({ kind }: { kind: ResourceKind }) {
   const [resources, setResources] = useState(initialResources[kind])
   const [modalOpen, setModalOpen] = useState(false)
   const [photoPreview, setPhotoPreview] = useState<string | null>(null)
+  const [photoError, setPhotoError] = useState<string | null>(null)
   const label = w.resources.labels[kind]
   const Icon = kind === 'vehicle' ? Truck : UserRound
   function toggle(id: number) { setResources((current) => current.map((resource) => resource.id === id ? { ...resource, active: !resource.active } : resource)) }
-  function handlePhoto(event: React.ChangeEvent<HTMLInputElement>) { const file = event.target.files?.[0]; if (!file) return; const reader = new FileReader(); reader.onload = () => setPhotoPreview(String(reader.result)); reader.readAsDataURL(file) }
-  function addResource(event: FormEvent<HTMLFormElement>) { event.preventDefault(); const form = new FormData(event.currentTarget); const name = String(form.get(kind === 'vehicle' ? 'registration' : 'fullName') || '').trim(); const detail = kind === 'vehicle' ? `${String(form.get('capacity'))} · ${String(form.get('serviceArea'))}` : `${String(form.get('phone'))} · ${String(form.get('licenseNumber'))}`; if (!name || !detail || !form.get('photo')) return; setResources((current) => [...current, { id: Date.now(), name, detail, active: true }]); setPhotoPreview(null); setModalOpen(false) }
-  function closeModal() { setPhotoPreview(null); setModalOpen(false) }
-  return <section className="workspace-view-panel"><div className="view-panel-heading"><div><p className="eyebrow">{w.resources.eyebrows[kind]}</p><h2>{w.resources.titles[kind]}</h2></div><button className="button button-primary" onClick={() => setModalOpen(true)}><Plus size={15} /> {w.resources.add(label)}</button></div><div className="interactive-resource-list">{resources.map((resource) => <article className="interactive-resource" key={resource.id}><span className="resource-icon"><Icon size={18} /></span><div><b>{resource.name}</b><p>{resource.detail}</p></div><span className={`resource-status ${resource.active ? 'is-active' : 'is-inactive'}`}>{resource.active ? w.resources.active : w.resources.inactive}</span><button className="status-toggle" onClick={() => toggle(resource.id)}>{resource.active ? w.resources.setInactive : w.resources.setActive}</button></article>)}</div>{modalOpen && <Modal title={w.resources.add(label)} onClose={closeModal}><form className="modal-form registration-form" onSubmit={addResource}><p className="modal-required-note">{w.resources.requiredNote}</p>{kind === 'vehicle' ? <><div className="modal-form-row"><Field label={w.resources.vehicle.registrationNumber}><input name="registration" required placeholder={w.resources.vehicle.registrationPlaceholder} autoFocus /></Field><Field label={w.resources.vehicle.vehicleType}><select name="vehicleType" required defaultValue=""><option value="" disabled>{w.resources.vehicle.selectType}</option>{w.resources.vehicle.vehicleTypes.map((vehicleType) => <option key={vehicleType}>{vehicleType}</option>)}</select></Field></div><div className="modal-form-row"><Field label={w.resources.vehicle.capacity}><input name="capacity" required placeholder={w.resources.vehicle.capacityPlaceholder} /><FieldHint>{w.resources.vehicle.capacityHint}</FieldHint></Field><Field label={w.resources.vehicle.serviceArea}><input name="serviceArea" required placeholder={w.resources.vehicle.serviceAreaPlaceholder} /></Field></div><div className="modal-form-row"><Field label={w.resources.vehicle.insuranceExpiry}><input name="insuranceExpiry" required type="date" /></Field><Field label={w.resources.vehicle.permitExpiry}><input name="permitExpiry" required type="date" /></Field></div></> : <><div className="modal-form-row"><Field label={w.resources.driver.fullName}><input name="fullName" required placeholder={w.resources.driver.fullNamePlaceholder} autoFocus /></Field><Field label={w.resources.driver.phone}><input name="phone" required type="tel" inputMode="numeric" placeholder={w.resources.driver.phonePlaceholder} /></Field></div><div className="modal-form-row"><Field label={w.resources.driver.licenseNumber}><input name="licenseNumber" required placeholder={w.resources.driver.licenseNumberPlaceholder} /></Field><Field label={w.resources.driver.licenseExpiry}><input name="licenseExpiry" required type="date" /></Field></div><Field label={w.resources.driver.residentialAddress}><textarea name="address" required rows={3} placeholder={w.resources.driver.addressPlaceholder} /><FieldHint>{w.resources.driver.addressHint}</FieldHint></Field><Field label={w.resources.driver.emergencyContact}><input name="emergencyContact" required placeholder={w.resources.driver.emergencyContactPlaceholder} /></Field></>}<PhotoField preview={photoPreview} onChange={handlePhoto} requiredLabel={kind === 'vehicle' ? w.resources.vehicle.photo : w.resources.driver.photo} /><button className="button button-primary button-large" type="submit">{w.resources.add(label)} <Check size={15} /></button></form></Modal>}</section>
+  async function handlePhoto(event: React.ChangeEvent<HTMLInputElement>) {
+    const input = event.currentTarget
+    const file = input.files?.[0]
+    if (!file) return
+    try {
+      const [preparedFile] = await validateAndPrepareFiles([file], uploadMimeTypes.images, 1)
+      const reader = new FileReader()
+      reader.onload = () => setPhotoPreview(String(reader.result))
+      reader.readAsDataURL(preparedFile)
+      setPhotoError(null)
+    } catch (error) {
+      setPhotoError(error instanceof Error ? error.message : 'Choose a valid image.')
+      input.value = ''
+    }
+  }
+  async function addResource(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    const name = String(form.get(kind === 'vehicle' ? 'registration' : 'fullName') || '').trim()
+    const detail = kind === 'vehicle' ? `${String(form.get('capacity'))} · ${String(form.get('serviceArea'))}` : `${String(form.get('phone'))} · ${String(form.get('licenseNumber'))}`
+    const photo = form.get('photo')
+    if (!name || !detail || !(photo instanceof File) || !photo.size) return
+    try {
+      await validateAndPrepareFiles([photo], uploadMimeTypes.images, 1)
+      setResources((current) => [...current, { id: Date.now(), name, detail, active: true }])
+      setPhotoPreview(null)
+      setPhotoError(null)
+      setModalOpen(false)
+    } catch (error) {
+      setPhotoError(error instanceof Error ? error.message : 'Choose a valid image.')
+    }
+  }
+  function closeModal() { setPhotoPreview(null); setPhotoError(null); setModalOpen(false) }
+  return <section className="workspace-view-panel"><div className="view-panel-heading"><div><p className="eyebrow">{w.resources.eyebrows[kind]}</p><h2>{w.resources.titles[kind]}</h2></div><button className="button button-primary" onClick={() => setModalOpen(true)}><Plus size={15} /> {w.resources.add(label)}</button></div><div className="interactive-resource-list">{resources.map((resource) => <article className="interactive-resource" key={resource.id}><span className="resource-icon"><Icon size={18} /></span><div><b>{resource.name}</b><p>{resource.detail}</p></div><span className={`resource-status ${resource.active ? 'is-active' : 'is-inactive'}`}>{resource.active ? w.resources.active : w.resources.inactive}</span><button className="status-toggle" onClick={() => toggle(resource.id)}>{resource.active ? w.resources.setInactive : w.resources.setActive}</button></article>)}</div>{modalOpen && <Modal title={w.resources.add(label)} onClose={closeModal}><form className="modal-form registration-form" onSubmit={addResource}><p className="modal-required-note">{w.resources.requiredNote}</p>{kind === 'vehicle' ? <><div className="modal-form-row"><Field label={w.resources.vehicle.registrationNumber}><input name="registration" required placeholder={w.resources.vehicle.registrationPlaceholder} autoFocus /></Field><Field label={w.resources.vehicle.vehicleType}><select name="vehicleType" required defaultValue=""><option value="" disabled>{w.resources.vehicle.selectType}</option>{w.resources.vehicle.vehicleTypes.map((vehicleType) => <option key={vehicleType}>{vehicleType}</option>)}</select></Field></div><div className="modal-form-row"><Field label={w.resources.vehicle.capacity}><input name="capacity" required placeholder={w.resources.vehicle.capacityPlaceholder} /><FieldHint>{w.resources.vehicle.capacityHint}</FieldHint></Field><Field label={w.resources.vehicle.serviceArea}><input name="serviceArea" required placeholder={w.resources.vehicle.serviceAreaPlaceholder} /></Field></div><div className="modal-form-row"><Field label={w.resources.vehicle.insuranceExpiry}><input name="insuranceExpiry" required type="date" /></Field><Field label={w.resources.vehicle.permitExpiry}><input name="permitExpiry" required type="date" /></Field></div></> : <><div className="modal-form-row"><Field label={w.resources.driver.fullName}><input name="fullName" required placeholder={w.resources.driver.fullNamePlaceholder} autoFocus /></Field><Field label={w.resources.driver.phone}><input name="phone" required type="tel" inputMode="numeric" placeholder={w.resources.driver.phonePlaceholder} /></Field></div><div className="modal-form-row"><Field label={w.resources.driver.licenseNumber}><input name="licenseNumber" required placeholder={w.resources.driver.licenseNumberPlaceholder} /></Field><Field label={w.resources.driver.licenseExpiry}><input name="licenseExpiry" required type="date" /></Field></div><Field label={w.resources.driver.residentialAddress}><textarea name="address" required rows={3} placeholder={w.resources.driver.addressPlaceholder} /><FieldHint>{w.resources.driver.addressHint}</FieldHint></Field><Field label={w.resources.driver.emergencyContact}><input name="emergencyContact" required placeholder={w.resources.driver.emergencyContactPlaceholder} /></Field></>}<PhotoField preview={photoPreview} error={photoError} onChange={(event) => { void handlePhoto(event) }} requiredLabel={kind === 'vehicle' ? w.resources.vehicle.photo : w.resources.driver.photo} /><button className="button button-primary button-large" type="submit">{w.resources.add(label)} <Check size={15} /></button></form></Modal>}</section>
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) { return <label>{label}{children}</label> }
 function FieldHint({ children }: { children: ReactNode }) { return <small className="field-hint">{children}</small> }
-function PhotoField({ preview, onChange, requiredLabel }: { preview: string | null; onChange: (event: React.ChangeEvent<HTMLInputElement>) => void; requiredLabel: string }) { return <label className="photo-field">{requiredLabel}<span className="photo-upload-box">{preview ? <img src={preview} alt={w.resources.photo.previewAlt} loading="lazy" decoding="async" width={320} height={170} /> : <><ImagePlus size={22} /><b>{w.resources.photo.upload}</b><small>{w.resources.photo.hint}</small></>}<input name="photo" required type="file" accept="image/jpeg,image/png" onChange={onChange} /></span></label> }
+function PhotoField({ preview, error, onChange, requiredLabel }: { preview: string | null; error: string | null; onChange: (event: React.ChangeEvent<HTMLInputElement>) => void; requiredLabel: string }) { return <label className="photo-field">{requiredLabel}<span className="photo-upload-box">{preview ? <img src={preview} alt={w.resources.photo.previewAlt} loading="lazy" decoding="async" width={320} height={170} /> : <><ImagePlus size={22} /><b>{w.resources.photo.upload}</b><small>{w.resources.photo.hint}</small></>}<input name="photo" required type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png" onChange={onChange} /></span>{error && <small role="alert">{error}</small>}</label> }
 
 export function ServiceRequestPanel() {
   const [modalOpen, setModalOpen] = useState(false)

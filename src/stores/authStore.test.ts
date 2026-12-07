@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { updateStoredUserProfile, useAuthStore } from './authStore'
+import { persistedAuthState, updateStoredUserProfile, useAuthStore } from './authStore'
 
 describe('updateStoredUserProfile', () => {
   beforeEach(() => {
@@ -49,5 +49,23 @@ describe('updateStoredUserProfile', () => {
       phone: '9123456780',
     })).not.toThrow()
     expect(useAuthStore.getState().user).toBeNull()
+  })
+
+  it('persists only the minimal user hint and never the access token', () => {
+    const stored = persistedAuthState({
+      user: {
+        id: 'customer-1',
+        username: 'customer@example.com',
+        name: 'Customer Name',
+        email: 'customer@example.com',
+        phone: '9876543210',
+        role: 'customer',
+      },
+      userHint: null,
+    })
+
+    expect(stored).toEqual({ userHint: { id: 'customer-1', role: 'customer' } })
+    expect(JSON.stringify(stored)).not.toContain('Customer Name')
+    expect(JSON.stringify(stored)).not.toContain('access-token-secret')
   })
 })

@@ -9,6 +9,8 @@ const ASSET_CACHE = `urban-tanker-assets-${CACHE_VERSION}-${BUILD_ID}`
 const ASSET_CACHE_LIMIT = 80
 const NETWORK_FIRST_PATHS = new Set(['/manifest.json', '/robots.txt', '/sitemap.xml'])
 const PUBLIC_GET_PATHS = new Set(['/api/config/flags', '/api/customer/services'])
+const PUBLIC_GET_MAX_AGE_MS = 10 * 60 * 1000
+const PUBLIC_CACHE_TIME_HEADER = 'x-urban-tanker-cached-at'
 const NAVIGATION_TIMEOUT_MS = 3000
 
 self.addEventListener('install', (event) => {
@@ -44,13 +46,47 @@ async function handleNavigation(request) {
 }
 
 async function handlePublicGet(request) {
+  if (request.headers.has('Authorization') || request.credentials !== 'omit') return fetch(request)
   const cache = await caches.open(SHELL_CACHE)
   const cached = await cache.match(request)
+  const cachedAt = Number(cached?.headers.get(PUBLIC_CACHE_TIME_HEADER))
+  const isFresh = cached && Number.isFinite(cachedAt) && Date.now() - cachedAt <= PUBLIC_GET_MAX_AGE_MS
   const network = fetch(request).then((response) => {
-    if (response.ok) cache.put(request, response.clone()).catch(() => undefined)
+    if (canCachePublicResponse(response)) {
+      const headers = new Headers(response.headers)
+      headers.set(PUBLIC_CACHE_TIME_HEADER, String(Date.now()))
+      const cacheResponse = new Response(response.clone().body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      })
+      cache.put(request, cacheResponse).catch(() => undefined)
+    } else {
+      cache.delete(request).catch(() => undefined)
+    }
     return response
   }).catch(() => null)
-  return cached ?? (await network) ?? Response.error()
+  if (isFresh) {
+    void network
+    return cached
+  }
+  return (await network) ?? Response.error()
+}
+
+function canCachePublicResponse(response) {
+  if (!response.ok || response.headers.get('set-cookie')) return false
+  const cacheControl = response.headers.get('cache-control') ?? ''
+  if (/\b(?:private|no-store)\b/i.test(cacheControl)) return false
+  const vary = (response.headers.get('vary') ?? '').split(',').map((value) => value.trim().toLowerCase())
+  return !vary.some((value) => value === '*' || value === 'cookie' || value === 'authorization')
+}
+
+async function clearPublicGetCache() {
+  const cache = await caches.open(SHELL_CACHE)
+  const keys = await cache.keys()
+  await Promise.all(keys
+    .filter((request) => PUBLIC_GET_PATHS.has(new URL(request.url).pathname))
+    .map((request) => cache.delete(request)))
 }
 
 function handleAsset(event) {
@@ -111,4 +147,9 @@ self.addEventListener('sync', (event) => {
   event.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
     clients.forEach((client) => client.postMessage({ type: 'urban-tanker-sync' }))
   }))
+})
+
+self.addEventListener('message', (event) => {
+  if (event.data?.type !== 'urban-tanker-clear-public-cache') return
+  event.waitUntil(clearPublicGetCache())
 })

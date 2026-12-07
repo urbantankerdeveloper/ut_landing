@@ -1,6 +1,9 @@
 import { API_URL } from '../lib/apiBase'
 
 type AnalyticsPayload = Record<string, string | number | boolean | undefined>
+type SafeAnalyticsValue = string | number | boolean
+const allowedPropertyNames = new Set(['service', 'capacity', 'paymentMethod', 'role', 'locationDetected'])
+const sensitivePropertyName = /(?:name|email|phone|address|otp|token|coordinate|latitude|longitude|booking.?id|session.?id)/i
 const sessionStorageKey = 'urban-tanker-analytics-session'
 const sessionId = () => {
   const existing = sessionStorage.getItem(sessionStorageKey)
@@ -12,6 +15,29 @@ const sessionId = () => {
 
 const analyticsBatch: Array<{ eventName: string; sessionId: string; properties: Record<string, string | number | boolean> }> = []
 let analyticsFlushTimer: number | null = null
+
+export function sanitizeAnalyticsProperties(payload: AnalyticsPayload): Record<string, SafeAnalyticsValue> {
+  const properties: Record<string, SafeAnalyticsValue> = {}
+  for (const [key, value] of Object.entries(payload)) {
+    if (!allowedPropertyNames.has(key) || sensitivePropertyName.test(key) || value === undefined) continue
+    if (key === 'role') {
+      if (typeof value === 'string' && ['customer', 'vendor', 'admin', 'dispatcher'].includes(value)) properties[key] = value
+      continue
+    }
+    if (key === 'locationDetected') {
+      if (typeof value === 'boolean') properties[key] = value
+      continue
+    }
+    if (key === 'capacity') {
+      if (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1_000_000) properties[key] = value
+      continue
+    }
+    if (typeof value !== 'string' || value.length > 120 || !/^[a-z0-9_-]+(?:,[a-z0-9_-]+)*$/i.test(value)) continue
+    if (key === 'paymentMethod' && !['online', 'cash', 'wallet', 'razorpay'].includes(value.toLowerCase())) continue
+    properties[key] = value
+  }
+  return properties
+}
 
 function flushAnalytics() {
   if (!analyticsBatch.length) return
@@ -26,15 +52,12 @@ function flushAnalytics() {
 }
 
 export function trackEvent(name: string, payload: AnalyticsPayload = {}) {
-  const event = { name, payload, at: new Date().toISOString() }
-  if (import.meta.env.DEV) console.debug(`[analytics] ${name}`, payload)
+  const properties = sanitizeAnalyticsProperties(payload)
+  const event = { name, payload: properties, at: new Date().toISOString() }
+  if (import.meta.env.DEV) console.debug(`[analytics] ${name}`, properties)
   window.dispatchEvent(new CustomEvent('urban-tanker-analytics', { detail: event }))
-  const properties = Object.fromEntries(Object.entries(payload).filter(([, value]) => value !== undefined))
   if (import.meta.env.VITE_ANALYTICS_BATCH === 'true') {
-    const safeProperties = Object.fromEntries(
-      Object.entries(properties).filter((entry): entry is [string, string | number | boolean] => entry[1] !== undefined),
-    )
-    analyticsBatch.push({ eventName: name, sessionId: sessionId(), properties: safeProperties })
+    analyticsBatch.push({ eventName: name, sessionId: sessionId(), properties })
     if (analyticsFlushTimer === null) {
       analyticsFlushTimer = window.setTimeout(() => {
         analyticsFlushTimer = null

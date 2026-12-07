@@ -1,5 +1,5 @@
 import { Suspense, useCallback, useEffect, useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { lazyWithRetry } from '../utils/lazyWithRetry'
 import { BarChart3, Bell, CalendarCheck, ChevronDown, CircleDollarSign, ClipboardList, FileText, Gauge, House, LayoutDashboard, LogOut, MapPin, Menu, MessageSquare, PanelLeftClose, PanelLeftOpen, Receipt, Repeat, Settings2, ShieldCheck, Tag, Truck, UserRound, Users, Wallet, X } from 'lucide-react'
 import { useAuthStore } from '../stores/authStore'
@@ -10,8 +10,7 @@ import { ProfileDialog } from '../components/ProfileDialog'
 import { useVendorOfflineSync } from '../hooks/useVendorData'
 import { useFeatureFlags } from '../hooks/useFeatureFlags'
 import { authApi } from '../api/auth'
-import { clearOfflineQueue } from '../services/offlineMutationQueue'
-import { BOOKING_DRAFT_KEY, REPEAT_BOOKING_KEY } from '../constants/bookingDraft'
+import { performSignOutCleanup } from '../services/signOutCleanup'
 import { workspaceContent as w } from '../content/workspace'
 import { realtimeContent } from '../content/realtime'
 import { useRealtimeNotificationStore } from '../stores/realtimeNotificationStore'
@@ -49,8 +48,6 @@ export default function WorkspaceScreen() {
   const { navigate } = useAppNavigation()
   useVendorOfflineSync(activeRole === 'vendor')
   const user = useAuthStore((state) => state.user)
-  const signOut = useAuthStore((state) => state.signOut)
-  const queryClient = useQueryClient()
   const profilePhotoQuery = useQuery({
     queryKey: ['profile-selfie', user?.id],
     queryFn: async () => (await authApi.profileSelfie()).url,
@@ -97,11 +94,7 @@ export default function WorkspaceScreen() {
   }, [navigate, selectItem])
   const logout = async () => {
     await authApi.logout().catch(() => undefined)
-    queryClient.clear()
-    clearOfflineQueue()
-    sessionStorage.removeItem(BOOKING_DRAFT_KEY)
-    sessionStorage.removeItem(REPEAT_BOOKING_KEY)
-    signOut()
+    await performSignOutCleanup()
     navigate('home')
   }
   const showWorkspaceOverview = useCallback(() => navigate('home'), [navigate])

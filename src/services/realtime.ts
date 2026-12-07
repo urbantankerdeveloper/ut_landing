@@ -2,6 +2,7 @@ import type { Socket } from 'socket.io-client'
 import { authApi } from '../api/auth'
 import { useAuthStore } from '../stores/authStore'
 import { useRealtimeStore } from '../stores/realtimeStore'
+import { performSignOutCleanup } from './signOutCleanup'
 
 export type RealtimeMessage = { type: string; payload: unknown }
 type RealtimeListener = (message: RealtimeMessage) => void
@@ -179,7 +180,7 @@ export class VendorRealtimeClient {
     if (this.authRefreshAttempted) {
       this.authBlocked = true
       socket.disconnect()
-      useAuthStore.getState().signOut()
+      void performSignOutCleanup()
       return
     }
 
@@ -203,7 +204,7 @@ export class VendorRealtimeClient {
       if (this.disposed || this.socket !== socket || useAuthStore.getState().accessToken !== attemptedToken) return
       this.authBlocked = true
       socket.disconnect()
-      useAuthStore.getState().signOut()
+      void performSignOutCleanup()
       console.warn('Realtime authentication refresh failed; waiting for a new login.', refreshError)
     } finally {
       this.authRefreshInFlight = false

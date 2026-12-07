@@ -1,6 +1,5 @@
-import { MutationCache, QueryCache, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+import { QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { useEffect, type PropsWithChildren } from 'react'
-import { ApiError } from '../api/client'
 import { customerApi } from '../api/customer'
 import { vendorApi } from '../api/vendor'
 import { configApi } from '../api/config'
@@ -9,26 +8,17 @@ import { SOCKET_URL } from '../lib/apiBase'
 import { SOCKET_RECONNECTED, subscribeToRealtime } from '../services/realtime'
 import { useAuthStore } from '../stores/authStore'
 import { useRealtimeNotificationStore } from '../stores/realtimeNotificationStore'
-import { describeError, dismissNotice, notifyError, notifyInfo, notifySticky, notifySuccess, wasReported } from '../utils/notify'
+import { describeError, dismissNotice, notifyError, notifyInfo, notifySticky, notifySuccess } from '../utils/notify'
 import { playNewOrderAlert } from '../utils/newOrderAlert'
 import { getRealtimeNotice, unreadNotificationIdsSince } from '../utils/realtimeNotifications'
 import { useVendorOrderRequestStore } from '../stores/vendorOrderRequestStore'
 import { realtimeContent } from '../content/realtime'
 import type { ToastAction } from '../stores/toastStore'
 import type { WorkspaceRole } from '../stores/navigationStore'
-
-// Network and timeout failures are retried inside apiFetch for GETs, so the query layer only retries server errors.
-const retryTransientFailures = (failureCount: number, error: Error) => failureCount < 2 && error instanceof ApiError && error.status >= 500
-// apiFetch already toasts API and network failures. These handlers cover everything else, such as a thrown parse error or a bug in a query function.
-function reportUnhandled(error: unknown) {
-  if (!wasReported(error)) notifyError(describeError(error))
-}
-
-const queryClient = new QueryClient({
-  queryCache: new QueryCache({ onError: reportUnhandled }),
-  mutationCache: new MutationCache({ onError: reportUnhandled }),
-  defaultOptions: { queries: { staleTime: 60_000, gcTime: 15 * 60_000, retry: retryTransientFailures, refetchOnWindowFocus: false } },
-})
+import { queryClient } from './queryClient'
+import { authApi } from '../api/auth'
+import { ApiError } from '../api/client'
+import { performSignOutCleanup } from '../services/signOutCleanup'
 
 function useGlobalErrorToasts() {
   useEffect(() => {
@@ -93,6 +83,46 @@ function ToastLayer() {
   return <ToastHost />
 }
 
+function RestorePersistedAuth() {
+  const hasHydrated = useAuthStore((state) => state.hasHydrated)
+  const user = useAuthStore((state) => state.user)
+  const userHint = useAuthStore((state) => state.userHint)
+  const setUser = useAuthStore((state) => state.setUser)
+  const signIn = useAuthStore((state) => state.signIn)
+  const setAccessToken = useAuthStore((state) => state.setAccessToken)
+  const setProfileRestoring = useAuthStore((state) => state.setProfileRestoring)
+
+  useEffect(() => {
+    if (!hasHydrated || user || !userHint) return
+    const controller = new AbortController()
+    setProfileRestoring(true)
+    void authApi.refresh(controller.signal).then((response) => {
+      if (controller.signal.aborted) return
+      if (!response.user || response.user.role !== userHint.role || (userHint.id && response.user.id !== userHint.id)) {
+        void performSignOutCleanup()
+        return
+      }
+      const token = response.accessToken ?? response.token
+      if (token) signIn(response.user, token)
+      else {
+        setUser(response.user)
+        setAccessToken(null)
+        setProfileRestoring(false)
+      }
+    }).catch((error: unknown) => {
+      if (controller.signal.aborted) return
+      setProfileRestoring(false)
+      if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+        void performSignOutCleanup()
+        return
+      }
+      notifyError('Your session could not be restored. Please try again.')
+    })
+    return () => controller.abort()
+  }, [hasHydrated, setAccessToken, setProfileRestoring, setUser, signIn, user, userHint])
+  return null
+}
+
 function RuntimeConfiguration() {
   useQuery({
     queryKey: ['config', 'flags'],
@@ -106,6 +136,7 @@ function RuntimeConfiguration() {
 
 export function AppProviders({ children }: PropsWithChildren) {
   return <QueryClientProvider client={queryClient}>
+    <RestorePersistedAuth />
     <RuntimeConfiguration />
     {children}
     <ToastLayer />

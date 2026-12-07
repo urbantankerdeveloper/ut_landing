@@ -7,6 +7,7 @@ import { customerApi } from '../api/customer'
 import { updateStoredUserProfile } from '../stores/authStore'
 import { customerQueryKeys } from '../hooks/useCustomerData'
 import { prepareSelfieJpeg } from '../utils/selfiePhoto'
+import { uploadMimeTypes, validateAndPrepareFiles } from '../utils/fileUploads'
 import { Modal } from './Modal'
 
 type CodeKind = 'email' | 'phone'
@@ -27,6 +28,7 @@ export function ProfileDialog({ user, initialPhotoUrl, onClose }: {
   const [profileLoadFailed, setProfileLoadFailed] = useState(false)
   const [photo, setPhoto] = useState<File | null>(null)
   const [photoPreview, setPhotoPreview] = useState<string | null>(null)
+  const [photoUploadError, setPhotoUploadError] = useState<string | null>(null)
   const [emailChallenge, setEmailChallenge] = useState<string | null>(null)
   const [emailVerified, setEmailVerified] = useState(false)
   const [phoneChallenge, setPhoneChallenge] = useState<string | null>(null)
@@ -92,6 +94,7 @@ export function ProfileDialog({ user, initialPhotoUrl, onClose }: {
     setEmail(user.email ?? '')
     setPhone(user.phone ?? '')
     setPhoto(null)
+    setPhotoUploadError(null)
     clearPhotoPreview()
     setEmailChallenge(null)
     setEmailVerified(false)
@@ -157,6 +160,15 @@ export function ProfileDialog({ user, initialPhotoUrl, onClose }: {
   async function saveProfile() {
     setError(null)
     setNotice(null)
+    let preparedPhoto: File | undefined
+    if (photo) {
+      try {
+        preparedPhoto = (await validateAndPrepareFiles([photo], uploadMimeTypes.images, 1))[0]
+      } catch (photoValidationError) {
+        setPhotoUploadError(photoValidationError instanceof Error ? photoValidationError.message : 'Choose a valid profile image.')
+        return
+      }
+    }
     if (emailChanged && !emailVerified) {
       setError('Verify the new email address before saving.')
       return
@@ -178,9 +190,9 @@ export function ProfileDialog({ user, initialPhotoUrl, onClose }: {
       setName(saved.name)
       setEmail(saved.email)
       setPhone(saved.phone)
-      if (photo) {
+      if (preparedPhoto) {
         try {
-          await authApi.uploadProfileSelfie(await prepareSelfieJpeg(photo))
+          await authApi.uploadProfileSelfie(await prepareSelfieJpeg(preparedPhoto))
           const selfie = await authApi.profileSelfie()
           setPhotoUrl(selfie.url)
           setPhotoError(false)
@@ -194,6 +206,7 @@ export function ProfileDialog({ user, initialPhotoUrl, onClose }: {
       setNotice('Profile saved successfully.')
       setEditing(false)
       setPhoto(null)
+      setPhotoUploadError(null)
       clearPhotoPreview()
       setEmailChallenge(null)
       setPhoneChallenge(null)
@@ -206,19 +219,24 @@ export function ProfileDialog({ user, initialPhotoUrl, onClose }: {
     }
   }
 
-  function selectPhoto(event: ChangeEvent<HTMLInputElement>) {
+  async function selectPhoto(event: ChangeEvent<HTMLInputElement>) {
+    const input = event.currentTarget
     const selected = event.target.files?.[0]
     if (!selected) return
     setError(null)
-    if (!selected.type.startsWith('image/')) {
-      setError('Choose an image file.')
-      return
+    try {
+      const [preparedPhoto] = await validateAndPrepareFiles([selected], uploadMimeTypes.images, 1)
+      setPhotoUploadError(null)
+      setPhotoError(false)
+      if (photoPreviewUrl.current) URL.revokeObjectURL(photoPreviewUrl.current)
+      photoPreviewUrl.current = URL.createObjectURL(preparedPhoto)
+      setPhotoPreview(photoPreviewUrl.current)
+      setPhoto(preparedPhoto)
+    } catch (photoValidationError) {
+      setPhoto(null)
+      setPhotoUploadError(photoValidationError instanceof Error ? photoValidationError.message : 'Choose a valid profile image.')
+      input.value = ''
     }
-    setPhotoError(false)
-    if (photoPreviewUrl.current) URL.revokeObjectURL(photoPreviewUrl.current)
-    photoPreviewUrl.current = URL.createObjectURL(selected)
-    setPhotoPreview(photoPreviewUrl.current)
-    setPhoto(selected)
   }
 
   function clearPhotoPreview() {
@@ -260,7 +278,8 @@ export function ProfileDialog({ user, initialPhotoUrl, onClose }: {
       {photoPreview || photoUrl || initialPhotoUrl
         ? <img className="profile-dialog-photo" src={photoPreview ?? photoUrl ?? initialPhotoUrl ?? undefined} alt={`${user.name}'s profile`} />
         : <span className="profile-dialog-photo profile-dialog-photo-fallback" aria-hidden="true"><UserRound size={32} /></span>}
-      {editing && <label className="profile-dialog-photo-picker"><ImagePlus size={16} /> Change profile picture<input type="file" accept="image/*" onChange={selectPhoto} /></label>}
+      {editing && <label className="profile-dialog-photo-picker"><ImagePlus size={16} /> Change profile picture<input type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" onChange={(event) => void selectPhoto(event)} /></label>}
+      {photoUploadError && <p className="profile-dialog-error" role="alert">{photoUploadError}</p>}
       {photoError && <p className="profile-dialog-error" role="status">Profile photo could not be loaded.</p>}
       <strong className="profile-dialog-role">{user.role}</strong>
 

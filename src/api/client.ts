@@ -4,6 +4,7 @@ import { notifyError, notifySuccess, describeError, markReported } from '../util
 import { resolveWriteMessage } from '../content/writeMessages'
 import { API_URL } from '../lib/apiBase'
 import { ApiError } from './errors'
+import { performSignOutCleanup } from '../services/signOutCleanup'
 
 export { ApiError }
 
@@ -139,10 +140,13 @@ async function requestWithRetries<T>(path: string, init: RequestInit, retry: boo
   }
 }
 
-async function apiFetchOnce<T>(path: string, init: RequestInit, retry: boolean, timeoutMs?: number): Promise<T> {
+async function apiFetchOnce<T>(path: string, init: RequestInit, retry: boolean, timeoutMs?: number, refreshAttempted = false): Promise<T> {
   const auth = useAuthStore.getState()
-  if (retry && auth.user && !auth.accessToken && !path.startsWith('/auth/')) {
-    if (!await refreshSession()) return apiFetchOnce<T>(path, init, false, timeoutMs)
+  const hasSession = Boolean(auth.user || auth.userHint || auth.accessToken)
+  if (retry && hasSession && !auth.accessToken && !path.startsWith('/auth/')) {
+    const refreshed = await refreshSession()
+    if (!refreshed) await performSignOutCleanup()
+    return apiFetchOnce<T>(path, init, false, timeoutMs, true)
   }
 
   const timed = createTimedSignal(init.signal, timeoutMs)
@@ -152,12 +156,18 @@ async function apiFetchOnce<T>(path: string, init: RequestInit, retry: boolean, 
     const authorization = authHeaders().Authorization
     if (authorization && !headers.has('Authorization')) headers.set('Authorization', authorization)
     const response = await fetch(`${API_URL}${path}`, { ...init, headers, credentials: 'include', signal: timed.signal })
-    if (response.status === 401 && retry && !path.startsWith('/auth/')) {
-      try {
-        if (await refreshSession()) return await apiFetchOnce<T>(path, init, false, timeoutMs)
-      } catch (error) {
-        if (timed.signal.aborted) throw timed.signal.reason ?? error
-        // Preserve the original authorization response if refresh fails.
+    if (response.status === 401 && !path.startsWith('/auth/')) {
+      if (refreshAttempted) {
+        if (hasSession) await performSignOutCleanup()
+      } else if (retry) {
+        let refreshed: string | null = null
+        try {
+          refreshed = await refreshSession()
+        } catch (error) {
+          if (timed.signal.aborted) throw timed.signal.reason ?? error
+        }
+        if (refreshed) return await apiFetchOnce<T>(path, init, false, timeoutMs, true)
+        if (hasSession) await performSignOutCleanup()
       }
     }
     if (!response.ok) {

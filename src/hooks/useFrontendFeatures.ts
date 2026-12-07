@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { customerApi, type PaymentTarget, type PaymentVerification } from '../api/customer'
 import { apiFetch } from '../api/client'
+import { validateAndPrepareFile, uploadMimeTypes } from '../utils/fileUploads'
 import { CheckoutError, openRazorpayCheckout, type CheckoutSuccess, type RazorpayCustomer } from '../utils/razorpayCheckout'
 
 export function useGeolocation() {
@@ -46,7 +47,7 @@ export function useFileUpload() {
   const [progress, setProgress] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [controller, setController] = useState<AbortController | null>(null)
-  async function upload(file: File, ownerType: string, ownerId: string) { const abortController = new AbortController(); setController(abortController); setProgress(1); setError(null); try { if (file.size > 10 * 1024 * 1024) throw new Error('Files must be 10 MB or smaller.'); const signed = await apiFetch<{ signedUrl: string; path: string; token: string }>('/uploads/signed-url', { method: 'POST', body: JSON.stringify({ path: `${ownerType}/${ownerId}/${file.name}`, contentType: file.type || 'application/octet-stream', size: file.size }), signal: abortController.signal }); const response = await fetch(signed.signedUrl, { method: 'PUT', headers: { 'Content-Type': file.type || 'application/octet-stream', 'x-upsert': 'false' }, body: file, signal: abortController.signal }); if (!response.ok) throw new Error('Upload failed.'); setProgress(100); return signed } catch (uploadError) { if ((uploadError as Error).name !== 'AbortError') setError(uploadError instanceof Error ? uploadError.message : 'Upload failed.'); throw uploadError } finally { setController(null) } }
+  async function upload(file: File, ownerType: string, ownerId: string) { const abortController = new AbortController(); setController(abortController); setProgress(1); setError(null); try { const preparedFile = await validateAndPrepareFile(file, uploadMimeTypes.documents); const signed = await apiFetch<{ signedUrl: string; path: string; token: string }>('/uploads/signed-url', { method: 'POST', body: JSON.stringify({ path: `${ownerType}/${ownerId}/${preparedFile.name}`, contentType: preparedFile.type, size: preparedFile.size }), signal: abortController.signal }); const response = await fetch(signed.signedUrl, { method: 'PUT', headers: { 'Content-Type': preparedFile.type, 'x-upsert': 'false' }, body: preparedFile, signal: abortController.signal }); if (!response.ok) throw new Error('Upload failed.'); setProgress(100); return signed } catch (uploadError) { if ((uploadError as Error).name !== 'AbortError') setError(uploadError instanceof Error ? uploadError.message : 'Upload failed.'); throw uploadError } finally { setController(null) } }
   return { upload, progress, error, cancel: () => controller?.abort(), reset: () => { setProgress(0); setError(null) } }
 }
 

@@ -1,5 +1,5 @@
 import type { LatLngLiteral } from 'leaflet'
-import { googleMapsApiKey } from '../constants/env'
+import { googleMapsApiKey, googleMapsConfigured } from '../constants/env'
 import { loadGoogleMapsApi } from '../utils/googleMapsApi'
 
 type NominatimResponse = { display_name?: string; address?: Record<string, string> }
@@ -34,21 +34,47 @@ export function isChennaiDeliveryAddress(value: string) {
 
 const LOOKUP_DEBOUNCE_MS = 500
 const LOOKUP_CACHE_LIMIT = 50
+const NOMINATIM_MIN_INTERVAL_MS = 1_000
 const lookupCache = new Map<string, DeliveryLocationLookup>()
 let pendingLookup: { timer: number; reject: (reason: Error) => void } | null = null
+let lastNominatimRequestAt = 0
+let nominatimRequestQueue: Promise<void> = Promise.resolve()
 
 function cacheLookup(key: string, result: DeliveryLocationLookup) {
-  if (lookupCache.size >= LOOKUP_CACHE_LIMIT) lookupCache.delete(lookupCache.keys().next().value as string)
+  if (!lookupCache.has(key) && lookupCache.size >= LOOKUP_CACHE_LIMIT) lookupCache.delete(lookupCache.keys().next().value as string)
   lookupCache.set(key, result)
   return result
 }
 
+function roundedPoint(point: LatLngLiteral): LatLngLiteral {
+  return {
+    lat: Math.round(point.lat * 10_000) / 10_000,
+    lng: Math.round(point.lng * 10_000) / 10_000,
+  }
+}
+
 async function fetchNominatimLookup(point: LatLngLiteral): Promise<DeliveryLocationLookup> {
-  const params = new URLSearchParams({ format: 'jsonv2', addressdetails: '1', zoom: '14', lat: String(point.lat), lon: String(point.lng) })
-  const response = await fetch(`https://nominatim.openstreetmap.org/reverse?${params.toString()}`, { headers: { Accept: 'application/json' } })
+  const params = new URLSearchParams({ format: 'jsonv2', addressdetails: '1', zoom: '14', lat: point.lat.toFixed(4), lon: point.lng.toFixed(4) })
+  const language = typeof navigator === 'undefined' ? 'en' : navigator.language
+  const acceptLanguage = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(language) ? language : 'en'
+  // Follow the public Nominatim policy: use a valid language, cache lookups, and limit requests to one per second.
+  const response = await fetch(`https://nominatim.openstreetmap.org/reverse?${params.toString()}`, {
+    headers: { Accept: 'application/json', 'Accept-Language': acceptLanguage },
+  })
   if (!response.ok) throw new Error(`Location name lookup failed: ${response.status}`)
   const result = await response.json() as NominatimResponse
   return { address: approximateName(result, point), isInChennai: isInChennai(result.address) }
+}
+
+function fetchThrottledNominatimLookup(point: LatLngLiteral) {
+  const lookup = nominatimRequestQueue.then(async () => {
+    const delay = Math.max(0, NOMINATIM_MIN_INTERVAL_MS - (Date.now() - lastNominatimRequestAt))
+    if (delay > 0) await new Promise<void>((resolve) => window.setTimeout(resolve, delay))
+    lastNominatimRequestAt = Date.now()
+    return fetchNominatimLookup(point)
+  })
+  nominatimRequestQueue = lookup.then(() => undefined, () => undefined)
+  return lookup
 }
 
 function reportGoogleMapsAuthFailure(reason: unknown) {
@@ -79,12 +105,14 @@ async function fetchGoogleLookup(point: LatLngLiteral): Promise<DeliveryLocation
 }
 
 export function lookupDeliveryPoint(point: LatLngLiteral, useGoogle = false): Promise<DeliveryLocationLookup> {
-  const key = `${useGoogle ? 'google' : 'nominatim'}:${point.lat.toFixed(5)},${point.lng.toFixed(5)}`
+  const lookupPoint = roundedPoint(point)
+  const useGoogleLookup = useGoogle && googleMapsConfigured
+  const key = `${useGoogleLookup ? 'google' : 'nominatim'}:${lookupPoint.lat.toFixed(4)},${lookupPoint.lng.toFixed(4)}`
   const cached = lookupCache.get(key)
   if (cached) return Promise.resolve(cached)
 
-  if (useGoogle) {
-    return fetchGoogleLookup(point).then((result) => cacheLookup(key, result))
+  if (useGoogleLookup) {
+    return fetchGoogleLookup(lookupPoint).then((result) => cacheLookup(key, result))
   }
 
   if (pendingLookup) {
@@ -94,7 +122,7 @@ export function lookupDeliveryPoint(point: LatLngLiteral, useGoogle = false): Pr
   return new Promise((resolve, reject) => {
     const timer = window.setTimeout(() => {
       pendingLookup = null
-      fetchNominatimLookup(point).then((result) => resolve(cacheLookup(key, result)), reject)
+      fetchThrottledNominatimLookup(lookupPoint).then((result) => resolve(cacheLookup(key, result)), reject)
     }, LOOKUP_DEBOUNCE_MS)
     pendingLookup = { timer, reject }
   })

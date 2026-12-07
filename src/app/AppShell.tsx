@@ -26,6 +26,7 @@ export function AppShell() {
 	const bookingCompleted = useNavigationStore((state) => state.bookingCompleted)
 	const user = useAuthStore((state) => state.user)
 	const hasHydrated = useAuthStore((state) => state.hasHydrated)
+	const isRestoringProfile = useAuthStore((state) => state.isRestoringProfile)
 	const setUser = useAuthStore((state) => state.setUser)
 	const [phoneVerifyDialogUserId, setPhoneVerifyDialogUserId] = useState<string | null>(null)
 	const [actionPhoneVerifyDialogOpen, setActionPhoneVerifyDialogOpen] = useState(false)
@@ -109,7 +110,7 @@ export function AppShell() {
 		window.scrollTo({ top: 0, left: 0, behavior: 'auto' })
 		mainRef.current?.focus({ preventScroll: true })
 	}, [pathname])
-	if (!hasHydrated) return <div className="app-shell app-shell-hydrating"><main id="main-content"><ScreenSkeleton workspace={false} /></main></div>
+	if (!hasHydrated || isRestoringProfile) return <div className="app-shell app-shell-hydrating"><main id="main-content"><ScreenSkeleton workspace={false} /></main></div>
 	return <div className={`app-shell ${isWorkspace ? 'app-shell-workspace' : ''} ${isAuthScreen ? 'app-shell-auth' : ''} ${isPublicTracking ? 'app-shell-public-tracking' : ''}`}>
 		<a className="skip-link" href="#main-content">{c.appShell.skipToMain}</a>
 		{isPublicTracking ? <header className="public-tracking-header"><span>{c.appShell.publicTrackingHeading}</span></header>: isBookingScreen ? <BookingPageHeader /> : !isWorkspace && !isAuthScreen && <Header />}

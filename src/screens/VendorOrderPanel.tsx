@@ -10,6 +10,7 @@ import { dismissNotice } from '../utils/notify'
 import { useFeatureFlags } from '../hooks/useFeatureFlags'
 import { isMultiServiceOrdersEnabled } from '../constants/multiServiceOrders'
 import { MultiServiceVendorPanel } from '../components/vendor/MultiServiceVendorPanel'
+import { uploadMimeTypes, validateAndPrepareFiles } from '../utils/fileUploads'
 
 type OrderStatus = 'Available' | 'Assigned' | 'Accepted' | 'En route' | 'Arrived' | 'Delivered' | 'Rejected' | 'Unavailable'
 type VendorOrderLine = { id: string; serviceId?: string; serviceName?: string; service_type_id?: string; service_type_name?: string; service_type?: { name?: string }; status?: string; amountPaise?: number; price_paise?: number; details?: Record<string, unknown>; service_details?: Record<string, unknown> }
@@ -75,7 +76,8 @@ export default function VendorOrderPanel({ onNotice }: Props) {
     const values = new FormData(event.currentTarget)
     const otp = String(values.get('otp') || '').trim()
     const file = values.get('proof')
-    const hasPhoto = file instanceof File && file.size > 0
+    const selectedFile = file instanceof File && file.size > 0 ? file : undefined
+    const hasPhoto = Boolean(selectedFile)
     if (!otp && !hasPhoto) {
       setDeliveryError(c.orders.delivery.inputRequired)
       return
@@ -83,8 +85,11 @@ export default function VendorOrderPanel({ onNotice }: Props) {
 
     setDeliveryError(null)
     try {
-      const proofPath = hasPhoto
-        ? (await proofUpload.upload(file, 'booking', selected.id)).path
+      const preparedFile = selectedFile
+        ? (await validateAndPrepareFiles([selectedFile], uploadMimeTypes.images, 1))[0]
+        : undefined
+      const proofPath = preparedFile
+        ? (await proofUpload.upload(preparedFile, 'booking', selected.id)).path
         : undefined
       await deliveryVerification.mutateAsync({
         id: selected.id,
@@ -140,6 +145,6 @@ export default function VendorOrderPanel({ onNotice }: Props) {
     </article>)}{!filtered.length && <div className="admin-empty-state">{c.orders.emptyRadius}</div>}</div>
     {ordersQuery.hasNextPage && <button className="button button-quiet vendor-orders-load-more" disabled={ordersQuery.isFetchingNextPage} onClick={() => void ordersQuery.fetchNextPage()}>{ordersQuery.isFetchingNextPage ? c.orders.loadingOlder : c.orders.loadOlder}</button>}
     {dialog === 'assignment' && selected && <Modal title={c.orders.assignment.title(selected.reference ?? 'Booking reference unavailable')} onClose={() => setDialog(null)}><form className="modal-form" onSubmit={assign}><p className="modal-required-note">{c.orders.assignment.note}</p><label>{c.orders.assignment.vehicle}<select name="vehicle" required defaultValue={selected.vehicle || ''}><option value="" disabled>{c.orders.assignment.selectVehicle}</option>{vehicles.map((vehicle) => <option key={vehicle}>{vehicle}</option>)}</select></label><label>{c.orders.assignment.driver}<select name="driver" required defaultValue={selected.driver || ''}><option value="" disabled>{c.orders.assignment.selectDriver}</option>{drivers.map((driver) => <option key={driver}>{driver}</option>)}</select></label><button className="button button-primary button-large" type="submit">{c.orders.assignment.submit} <Check size={15} /></button></form></Modal>}
-    {dialog === 'delivery' && selected && <Modal title={c.orders.delivery.title(selected.reference ?? 'Booking reference unavailable')} onClose={() => { setDialog(null); setDeliveryError(null) }}><form className="modal-form" onSubmit={completeDelivery}><p className="modal-required-note">{c.orders.delivery.note}</p><label>{c.orders.delivery.otp}<input name="otp" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} placeholder={c.orders.delivery.otpPlaceholder} /></label><label>{c.orders.delivery.proof}<input name="proof" type="file" accept="image/*" /></label>{deliveryError && <p role="alert">{deliveryError}</p>}<button className="button button-primary button-large" type="submit" disabled={deliveryVerification.isPending}><ShieldCheck size={15} /> {c.orders.delivery.submit}</button></form></Modal>}
+    {dialog === 'delivery' && selected && <Modal title={c.orders.delivery.title(selected.reference ?? 'Booking reference unavailable')} onClose={() => { setDialog(null); setDeliveryError(null) }}><form className="modal-form" onSubmit={completeDelivery}><p className="modal-required-note">{c.orders.delivery.note}</p><label>{c.orders.delivery.otp}<input name="otp" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} placeholder={c.orders.delivery.otpPlaceholder} /></label><label>{c.orders.delivery.proof}<input name="proof" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" onChange={(event) => { const input = event.currentTarget; const selectedFile = input.files?.[0]; if (!selectedFile) { setDeliveryError(null); return } void validateAndPrepareFiles([selectedFile], uploadMimeTypes.images, 1).then(() => setDeliveryError(null)).catch((error: unknown) => { setDeliveryError(error instanceof Error ? error.message : c.orders.messages.deliveryFailed); input.value = '' }) }} /></label>{deliveryError && <p role="alert">{deliveryError}</p>}<button className="button button-primary button-large" type="submit" disabled={deliveryVerification.isPending}><ShieldCheck size={15} /> {c.orders.delivery.submit}</button></form></Modal>}
   </section>
 }

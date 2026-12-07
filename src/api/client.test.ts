@@ -53,6 +53,44 @@ describe('apiFetch', () => {
     expect(requestHeaders.get('Authorization')).toBe('Bearer restored-token')
   })
 
+  it('clears the authenticated session when refresh fails after a 401', async () => {
+    useAuthStore.setState({
+      user: { id: 'customer-1', username: 'customer', name: 'Customer', role: 'customer' },
+      accessToken: 'expired-token',
+    })
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(apiFetch('/customer/profile', { silent: true })).rejects.toMatchObject({ status: 401 })
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(useAuthStore.getState().user).toBeNull()
+    expect(useAuthStore.getState().accessToken).toBeNull()
+  })
+
+  it('clears the session when a request still returns 401 after refresh', async () => {
+    useAuthStore.setState({
+      user: { id: 'customer-1', username: 'customer', name: 'Customer', role: 'customer' },
+      accessToken: 'expired-token',
+    })
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ accessToken: 'refreshed-token' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(apiFetch('/customer/profile', { silent: true })).rejects.toMatchObject({ status: 401 })
+
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(useAuthStore.getState().user).toBeNull()
+    expect(useAuthStore.getState().accessToken).toBeNull()
+  })
+
   it('exposes the response status through ApiError', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 422 })))
 
