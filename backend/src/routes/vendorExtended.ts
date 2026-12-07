@@ -17,6 +17,7 @@ import { config } from '../config.js'
 import { createInvoiceIfEligible } from '../services/invoices.js'
 import { getCachedVendorId } from '../services/authCache.js'
 import { emitParentOrderUpdate } from '../services/multiServiceOrderUpdates.js'
+import { inspectStoredUpload } from '../lib/storageUploads.js'
 const exactCount = (range: ListWindow) => (range.mode === 'paged' ? { count: 'exact' as const } : undefined)
 const optionalCoordinateFields = {
   latitude: z.number().finite().min(-90).max(90).optional(),
@@ -516,6 +517,17 @@ router.post('/orders/:id/delivery/verify', async (request, response) => {
     })
   }
 
+  if (parsed.data.proofPath) {
+    const inspection = await inspectStoredUpload(parsed.data.proofPath)
+    if (!inspection.valid && inspection.reason === 'unavailable') {
+      logger.error('vendor.delivery_proof_verification_unavailable', { requestId: response.locals.requestId })
+      return response.status(503).json({ error: 'The delivery proof could not be verified. Please try again.' })
+    }
+    if (!inspection.valid || !inspection.contentType.startsWith('image/')) {
+      return response.status(400).json({ error: 'Delivery proof must be a valid image up to 5 MB.' })
+    }
+  }
+
   if (verificationMethod === 'otp') {
     if (!parsed.data.otp) return response.status(400).json({ error: 'Enter the customer OTP.' })
     if (!booking.delivery_otp_hash || !booking.delivery_otp_expires_at || new Date(booking.delivery_otp_expires_at).getTime() < Date.now()) {
@@ -599,7 +611,20 @@ router.get('/complaints', async (request, response) => { const vendor = await ve
 router.post('/complaints', async (request, response) => { const vendor = await vendorId(request.authUser!.id); const parsed = z.object({ subject: z.string().min(2).max(120), bookingId: z.string().uuid(), message: z.string().min(2).max(2000) }).safeParse(request.body); if (!vendor || !parsed.success) return response.status(400).json({ error: 'Invalid complaint' }); const { data: owned, error: ownedError } = await supabase.from('bookings').select('id').eq('id', parsed.data.bookingId).eq('vendor_id', vendor).maybeSingle(); if (ownedError) return databaseFailure(response, 'vendor.complaint_booking_failed', ownedError, 500); if (!owned) return response.status(404).json({ error: 'Vendor booking not found' }); const { data, error } = await supabase.from('complaints').insert({ vendor_id: vendor, booking_id: parsed.data.bookingId, subject: parsed.data.subject, message: parsed.data.message, status: 'open' }).select().single(); if (error) return databaseFailure(response, 'vendor.complaint_failed', error, 400); response.status(201).json(data) })
 router.patch('/complaints/:id', async (request, response) => { const vendor = await vendorId(request.authUser!.id); const parsed = z.object({ status: z.enum(['open', 'in_progress', 'resolved']), resolution: z.string().min(2).max(2000) }).safeParse(request.body); if (!vendor || !parsed.success) return response.status(400).json({ error: 'Invalid complaint update' }); const { data, error } = await supabase.from('complaints').update({ status: parsed.data.status, response: parsed.data.resolution }).eq('id', request.params.id).eq('vendor_id', vendor).select().single(); if (error) return databaseFailure(response, 'vendor.complaint_update_failed', error, 400); response.json(data) })
 router.get('/documents', async (request, response) => { const vendor = await vendorId(request.authUser!.id); if (!vendor) return response.status(404).json({ error: 'Vendor profile not found' }); const listRange = listWindow(request.query); const { data, error, count } = await supabase.from('documents').select('*', exactCount(listRange)).eq('owner_type', 'vendor').eq('owner_id', vendor).order('created_at', { ascending: false }).range(listRange.from, listRange.to); if (error) return databaseFailure(response, 'vendorExtended.database_error', error, 500); sendList(response, listRange, data ?? [], count) })
-router.post('/documents', async (request, response) => { const vendor = await vendorId(request.authUser!.id); const parsed = z.object({ documentType: z.string().min(2).max(60), objectKey: z.string().min(3).max(250), expiresOn: z.string().date().optional() }).safeParse(request.body); if (!vendor || !parsed.success || !ownedStoragePath(parsed.data.objectKey, request.authUser!.id)) return response.status(400).json({ error: 'Invalid document' }); const { data, error } = await supabase.from('documents').insert({ owner_type: 'vendor', owner_id: vendor, document_type: parsed.data.documentType, object_key: parsed.data.objectKey, expires_on: parsed.data.expiresOn, verification: 'pending' }).select().single(); if (error) return databaseFailure(response, 'vendor.document_failed', error, 400); response.status(201).json(data) })
+router.post('/documents', async (request, response) => {
+  const vendor = await vendorId(request.authUser!.id)
+  const parsed = z.object({ documentType: z.string().min(2).max(60), objectKey: z.string().min(3).max(250), expiresOn: z.string().date().optional() }).safeParse(request.body)
+  if (!vendor || !parsed.success || !ownedStoragePath(parsed.data.objectKey, request.authUser!.id)) return response.status(400).json({ error: 'Invalid document' })
+  const inspection = await inspectStoredUpload(parsed.data.objectKey)
+  if (!inspection.valid && inspection.reason === 'unavailable') {
+    logger.error('vendor.document_verification_unavailable', { requestId: response.locals.requestId })
+    return response.status(503).json({ error: 'The document could not be verified. Please try again.' })
+  }
+  if (!inspection.valid) return response.status(400).json({ error: 'The document must be a valid supported file within its size limit.' })
+  const { data, error } = await supabase.from('documents').insert({ owner_type: 'vendor', owner_id: vendor, document_type: parsed.data.documentType, object_key: parsed.data.objectKey, expires_on: parsed.data.expiresOn, verification: 'pending' }).select().single()
+  if (error) return databaseFailure(response, 'vendor.document_failed', error, 400)
+  response.status(201).json(data)
+})
 router.patch('/documents/:id', async (request, response) => { const vendor = await vendorId(request.authUser!.id); const parsed = z.object({ expiresOn: z.string().date().optional() }).safeParse(request.body); if (!vendor || !parsed.success) return response.status(400).json({ error: 'Invalid document update' }); const { data, error } = await supabase.from('documents').update(Object.fromEntries(Object.entries({ expires_on: parsed.data.expiresOn }).filter(([, value]) => value !== undefined))).eq('id', request.params.id).eq('owner_type', 'vendor').eq('owner_id', vendor).select().single(); if (error) return databaseFailure(response, 'vendor.document_update_failed', error, 400); response.json(data) })
 router.post('/payouts/request', async (request, response) => { const vendor = await vendorId(request.authUser!.id); const parsed = z.object({ amount: z.number().positive().max(10_000_000) }).safeParse(request.body); if (!vendor || !parsed.success) return response.status(400).json({ error: 'Invalid payout request' }); const amountPaise = Math.round(parsed.data.amount * 100); if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0 || Math.abs(parsed.data.amount * 100 - amountPaise) > 1e-6) return response.status(400).json({ error: 'Enter an amount with at most two decimal places.' }); const { data: rows, error: rowsError } = await supabase.from('vendor_payouts').select('amount,status,period_start').eq('vendor_id', vendor).neq('status', 'failed'); if (rowsError) return databaseFailure(response, 'vendor.payout_lookup_failed', rowsError, 500); const toPaise = (value: unknown) => Math.round(Number(value ?? 0) * 100); const settledPaise = (rows ?? []).filter((row) => row.period_start).reduce((sum, row) => sum + toPaise(row.amount), 0); const requestedPaise = (rows ?? []).filter((row) => !row.period_start).reduce((sum, row) => sum + toPaise(row.amount), 0); if ((rows ?? []).some((row) => !row.period_start && ['pending', 'processing'].includes(row.status))) return response.status(409).json({ error: 'You already have a payout request awaiting review.' }); if (amountPaise > settledPaise - requestedPaise) return response.status(400).json({ error: 'The requested amount is more than your settled earnings.' }); const { data, error } = await supabase.from('vendor_payouts').insert({ vendor_id: vendor, amount: amountPaise / 100, status: 'pending' }).select().single(); if (error) return databaseFailure(response, 'vendor.payout_request_failed', error, 400); response.status(201).json(data) })
 router.post('/orders/:id/delivery/realtime', async (request, response) => { const vendor = await vendorId(request.authUser!.id); if (!vendor) return response.status(404).json({ error: 'Vendor profile not found' }); const { data: booking } = await supabase.from('bookings').select('id,customer_id,status').eq('id', request.params.id).eq('vendor_id', vendor).single(); if (!booking) return response.status(404).json({ error: 'Booking not found' }); if (booking.status === 'delivered' && booking.customer_id) { try { await notifyCustomer({ customerId: booking.customer_id, eventType: 'delivery_completed', title: 'Delivery completed', detail: 'Your delivery has been verified and completed.', bookingId: booking.id }) } catch { /* Delivery is complete even if notification persistence is temporarily unavailable. */ } } response.status(204).send() })

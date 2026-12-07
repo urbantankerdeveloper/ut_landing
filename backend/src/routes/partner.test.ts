@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   respond: vi.fn<(table: string, ops: Array<{ name: string; args: unknown[] }>) => unknown>(),
   createSignedUploadUrl: vi.fn(),
+  downloadObject: vi.fn(),
   registeredDocuments: [] as Array<{ object_key: string; document_type: string }>,
   existingApplication: null as { id: string } | null,
   notificationError: false,
@@ -40,6 +41,7 @@ vi.mock('../supabase.js', () => ({
     storage: {
       from: () => ({
         createSignedUploadUrl: (...args: unknown[]) => mocks.createSignedUploadUrl(...args),
+        download: (...args: unknown[]) => mocks.downloadObject(...args),
       }),
     },
   },
@@ -97,6 +99,8 @@ beforeEach(() => {
   mocks.respond.mockReset()
   mocks.createSignedUploadUrl.mockReset()
   mocks.createSignedUploadUrl.mockResolvedValue({ data: { token: 'upload-token', signedUrl: 'https://storage.example/upload' }, error: null })
+  mocks.downloadObject.mockReset()
+  mocks.downloadObject.mockResolvedValue({ data: new Blob([Buffer.from('%PDF-1.7')]), error: null })
   mocks.registeredDocuments = []
   mocks.existingApplication = null
   mocks.notificationError = false
@@ -385,6 +389,35 @@ describe('POST /applications', () => {
       { name: 'eq', args: ['owner_id', UPLOAD_BATCH] },
       { name: 'in', args: ['object_key', [upload.body.path]] },
     ]))
+    expect(mocks.downloadObject).toHaveBeenCalledWith(upload.body.path)
+  })
+
+  it('rejects a registered upload whose actual bytes do not match its declared type', async () => {
+    const upload = await request(buildApp()).post('/documents/signed-url').send({
+      uploadBatchId: UPLOAD_BATCH,
+      phoneChallengeId: CHALLENGE,
+      phone: application.phone,
+      fileName: 'Vehicle registration.pdf',
+      contentType: 'application/pdf',
+      size: 1024,
+    })
+    mocks.downloadObject.mockResolvedValueOnce({
+      data: new Blob([Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])]),
+      error: null,
+    })
+
+    const response = await request(buildApp()).post('/applications').send({
+      ...application,
+      phoneChallengeId: CHALLENGE,
+      uploadBatchId: UPLOAD_BATCH,
+      documents: [{ path: upload.body.path, type: 'application/pdf' }],
+    })
+
+    expect(response.status).toBe(400)
+    expect(response.body.error).toContain('valid supported file')
+    expect(mocks.respond.mock.calls.some(([table, ops]) =>
+      table === 'partner_applications' && ops.some((operation) => operation.name === 'insert'),
+    )).toBe(false)
   })
 
   it('preserves the legacy submission path while the feature flag is off', async () => {

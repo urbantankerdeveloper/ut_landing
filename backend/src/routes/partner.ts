@@ -9,6 +9,7 @@ import { toE164IndianMobile } from '../lib/phone.js'
 import { logger } from '../lib/logger.js'
 import { optionalAuth } from '../middleware/auth.js'
 import { isPhoneVerificationRequired, isPhoneVerified } from '../services/phoneVerification.js'
+import { inspectStoredUpload } from '../lib/storageUploads.js'
 
 const router = Router()
 const partnerApplicationLimit = rateLimit({ windowMs: 60 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false, store: limiterStore('rl:partner:', 'memory'), message: { error: 'Too many partner applications from this address. Try again later.' } })
@@ -224,6 +225,14 @@ router.post('/applications', partnerApplicationLimit, phoneVerificationAuth, asy
     const registeredTypes = new Map((uploads ?? []).map((upload) => [upload.object_key, upload.document_type]))
     if (documents.some((document) => registeredTypes.get(document.path) !== document.type)) {
       return response.status(400).json({ error: 'The uploaded documents could not be matched to this application.' })
+    }
+    const inspections = await Promise.all(documents.map((document) => inspectStoredUpload(document.path, document.type)))
+    if (inspections.some((inspection) => !inspection.valid && inspection.reason === 'unavailable')) {
+      logger.error('partner.document_upload_verification_unavailable', { requestId: response.locals.requestId })
+      return response.status(503).json({ error: 'The uploaded documents could not be verified. Please try again.' })
+    }
+    if (inspections.some((inspection) => !inspection.valid)) {
+      return response.status(400).json({ error: 'Each document must be a valid supported file within its size limit.' })
     }
   }
   const { data, error } = await supabase.from('partner_applications').insert({ reference: reference(), business_name: input.businessName, partner_type: input.partnerType, phone_e164: input.phone, whatsapp_e164: input.whatsapp || null, email: input.email, service_zone: input.zone, business_address: input.address, business_latitude: input.businessLatitude ?? null, business_longitude: input.businessLongitude ?? null, service_codes: input.serviceCodes, vehicle_count: input.vehicleCount, primary_registration: input.registration, vehicle_capacity: input.capacity, vehicle_details: input.vehicles ?? [], years_in_operation: input.experience ?? null, availability: input.availability, notes: input.notes || null, document_names: [...input.documentNames, ...documents.map((document) => partnerDocumentName(document.path))] }).select('id,reference,status,created_at').single()
