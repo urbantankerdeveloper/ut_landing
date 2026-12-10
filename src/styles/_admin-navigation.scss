@@ -87,6 +87,9 @@
 }
 
 .workspace-app-admin.sidebar-collapsed,
+.workspace-app-super_admin.sidebar-collapsed,
+.workspace-app-ops.sidebar-collapsed,
+.workspace-app-finance.sidebar-collapsed,
 .workspace-app-vendor.sidebar-collapsed,
 .workspace-app-dispatcher.sidebar-collapsed {
   .workspace-nav-group-toggle {
@@ -115,5 +118,140 @@
     padding-top: 8px;
     margin-top: 4px;
     border-top: 1px solid rgba(201, 222, 219, .2);
+  }
+}
+
+.workspace-app-admin,
+.workspace-app-super_admin,
+.workspace-app-ops,
+.workspace-app-finance {
+  .workspace-nav-admin {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  .workspace-admin-bottom {
+    display: grid;
+    gap: 12px;
+    margin-top: auto;
+    padding-top: 20px;
+  }
+
+  .workspace-admin-settings {
+    padding-top: 10px;
+    border-top: 1px solid rgba(201, 222, 219, .18);
+
+    button {
+      width: 100%;
+    }
+  }
+
+  .nav-count-badge {
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 6px;
+    margin-left: auto;
+    color: #153e3a;
+    background: #b7eee1;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 800;
+    text-align: center;
+  }
+
+  .workspace-live-status {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    padding: 12px;
+    color: #d3e8e2;
+    background: rgba(255, 255, 255, .055);
+    border: 1px solid rgba(201, 222, 219, .14);
+    border-radius: 10px;
+  }
+
+  .workspace-live-status-dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    margin-top: 4px;
+    background: #eab15f;
+    border-radius: 50%;
+    box-shadow: 0 0 0 4px rgba(234, 177, 95, .13);
+  }
+
+  .workspace-live-status.is-connected .workspace-live-status-dot {
+    background: #58c68c;
+    box-shadow: 0 0 0 4px rgba(88, 198, 140, .14);
+  }
+
+  .workspace-live-status-copy {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+
+    small {
+      color: #9bc6bd;
+      font-size: 8px;
+      font-weight: 800;
+      letter-spacing: .12em;
+    }
+
+    strong {
+      color: #fff;
+      font-size: 11px;
+    }
+
+    span {
+      color: #a9c8c0;
+      font-size: 9px;
+      line-height: 1.4;
+    }
+  }
+}
+
+.workspace-app-admin.sidebar-collapsed,
+.workspace-app-super_admin.sidebar-collapsed,
+.workspace-app-ops.sidebar-collapsed,
+.workspace-app-finance.sidebar-collapsed {
+  .workspace-admin-bottom {
+    gap: 10px;
+    padding-top: 12px;
+  }
+
+  .workspace-admin-settings {
+    padding-top: 8px;
+  }
+
+  .workspace-live-status {
+    justify-content: center;
+    padding: 10px 0;
+  }
+
+  .workspace-live-status-copy,
+  .nav-count-badge {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .workspace-app-admin.sidebar-collapsed,
+  .workspace-app-super_admin.sidebar-collapsed,
+  .workspace-app-ops.sidebar-collapsed,
+  .workspace-app-finance.sidebar-collapsed {
+    .workspace-live-status {
+      justify-content: flex-start;
+      padding: 12px;
+    }
+
+    .workspace-live-status-copy {
+      display: grid;
+    }
   }
 }

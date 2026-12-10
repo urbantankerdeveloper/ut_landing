@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { customerApi, type PublicTracking, type PublicTrackingResult } from '../api/customer'
 import { TrackingDetails } from './PublicTrackingScreen'
 import { trackingContent as c } from '../content/tracking'
@@ -14,6 +14,7 @@ export default function PublicOrderTrackingLookup() {
   const [refreshing, setRefreshing] = useState(false)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
+  const lastAutoVerifyCode = useRef<string | null>(null)
 
   async function requestCode(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -24,6 +25,7 @@ export default function PublicOrderTrackingLookup() {
       setChallengeId(result.challengeId)
       setNotice(result.message)
       setOtp('')
+      lastAutoVerifyCode.current = null
     } catch {
       setError(c.orderLookup.verificationFailed)
     } finally {
@@ -31,9 +33,11 @@ export default function PublicOrderTrackingLookup() {
     }
   }
 
-  async function verifyCode(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  async function verifyCode(event?: FormEvent<HTMLFormElement>, codeOverride?: string) {
+    event?.preventDefault()
     if (!challengeId) return
+    const code = codeOverride ?? otp
+    if (code.length !== 6) return
     setBusy(true)
     setError('')
     try {
@@ -41,7 +45,7 @@ export default function PublicOrderTrackingLookup() {
         reference: reference.trim(),
         phone: phone.replace(/\D/g, ''),
         challengeId,
-        otp,
+        otp: code,
       })
       setAccessToken(result.accessToken)
       setTracking(result)
@@ -51,6 +55,12 @@ export default function PublicOrderTrackingLookup() {
     } finally {
       setBusy(false)
     }
+
+    useEffect(() => {
+      if (!challengeId || busy || otp.length !== 6 || lastAutoVerifyCode.current === otp) return
+      lastAutoVerifyCode.current = otp
+      void verifyCode(undefined, otp)
+    }, [challengeId, busy, otp])
   }
 
   async function refreshTracking() {
@@ -76,6 +86,7 @@ export default function PublicOrderTrackingLookup() {
     setTracking(null)
     setNotice('')
     setError('')
+    lastAutoVerifyCode.current = null
   }
 
   return (
@@ -106,7 +117,7 @@ export default function PublicOrderTrackingLookup() {
           <form className="public-order-lookup-form" onSubmit={verifyCode}>
             <label>
               {c.orderLookup.otpLabel}
-              <input value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" placeholder={c.orderLookup.otpPlaceholder} required />
+              <input value={otp} onChange={(event) => { lastAutoVerifyCode.current = null; setOtp(event.target.value.replace(/\D/g, '').slice(0, 6)) }} inputMode="numeric" autoComplete="one-time-code" placeholder={c.orderLookup.otpPlaceholder} required />
             </label>
             <button className="button button-primary" type="submit" disabled={busy || otp.length !== 6}>
               {busy ? 'Verifying…' : c.orderLookup.verifyCode}

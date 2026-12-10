@@ -50,6 +50,7 @@ export const bookingSchema = z.object({
   notificationEmail: bookingNotificationEmailSchema,
   phoneVerificationChallengeId: z.string().uuid().optional(),
   paymentMethod: z.enum(['wallet', 'gateway', 'cod']).optional(),
+  bookingType: z.enum(['normal', 'priority']).optional(),
   latitude: z.number().finite().min(-90).max(90).optional(),
   longitude: z.number().finite().min(-180).max(180).optional(),
 })

@@ -14,7 +14,10 @@ export function BookingPageHeader() {
     <nav className="booking-page-nav" aria-label={c.chrome.mainNav}>
       {c.chrome.navigation.map((item) => <button key={item.id} type="button" onClick={() => navigate(item.id)}>{item.label}</button>)}
     </nav>
-    <button className="button button-quiet booking-account-button" type="button" onClick={() => user ? openWorkspace(user.role) : navigate('login')}>{user ? c.chrome.myAccount : c.chrome.logIn}</button>
+    <div className="booking-header-actions">
+      <button className="button button-quiet booking-account-button" type="button" onClick={() => user ? openWorkspace(user.role) : navigate('login')}>{user ? c.chrome.myAccount : c.chrome.logIn}</button>
+      <button className="button button-primary booking-header-book" type="button" onClick={() => navigate('booking')}>{c.chrome.bookTanker}</button>
+    </div>
   </header>
 }
 

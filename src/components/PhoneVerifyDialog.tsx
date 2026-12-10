@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react'
 import { MessageCircle, MessageSquare } from 'lucide-react'
 import { authApi, type PhoneVerifyResult } from '../api/auth'
 import { ApiError } from '../api/errors'
@@ -27,6 +27,8 @@ export function PhoneVerifyDialog({ initialPhone = '', allowSkip, onClose, onVer
   const [lockoutMessage, setLockoutMessage] = useState<string | null>(null)
   const digitRefs = useRef<Array<HTMLInputElement | null>>([])
   const closeTimer = useRef<number | null>(null)
+  const lastAutoVerifyCode = useRef<string | null>(null)
+  const verifyingCode = useRef<string | null>(null)
 
   useEffect(() => {
     if (step !== 'code' || resendRemaining <= 0) return
@@ -48,7 +50,7 @@ export function PhoneVerifyDialog({ initialPhone = '', allowSkip, onClose, onVer
     if (closeTimer.current !== null) window.clearTimeout(closeTimer.current)
   }, [])
 
-  function showRequestError(requestError: unknown, fallback: string) {
+  const showRequestError = useCallback((requestError: unknown, fallback: string) => {
     if (requestError instanceof ApiError && ([423, 429].includes(requestError.status) || requestError.retryAfterSeconds !== undefined)) {
       const seconds = Math.max(1, Math.ceil(requestError.retryAfterSeconds ?? (requestError.status === 423 ? 60 : 30)))
       setLockoutRemaining(seconds)
@@ -58,7 +60,7 @@ export function PhoneVerifyDialog({ initialPhone = '', allowSkip, onClose, onVer
       return
     }
     setError(requestError instanceof Error ? requestError.message : fallback)
-  }
+  }, [])
 
   async function sendCode() {
     if (lockoutRemaining > 0) return
@@ -73,6 +75,7 @@ export function PhoneVerifyDialog({ initialPhone = '', allowSkip, onClose, onVer
       setChallengeId(challenge.challengeId)
       setChannel(challenge.channel)
       setOtp(emptyOtp())
+      lastAutoVerifyCode.current = null
       setStep('code')
       setResendRemaining(Math.max(30, challenge.resendAfterSeconds || 30))
       setLockoutRemaining(0)
@@ -89,6 +92,7 @@ export function PhoneVerifyDialog({ initialPhone = '', allowSkip, onClose, onVer
     if (!pasted) return
     event.preventDefault()
     setOtp([...pasted, ...Array.from({ length: 6 - pasted.length }, () => '')])
+    lastAutoVerifyCode.current = null
     digitRefs.current[Math.min(pasted.length, 5)]?.focus()
   }
 
@@ -96,11 +100,13 @@ export function PhoneVerifyDialog({ initialPhone = '', allowSkip, onClose, onVer
     const digits = value.replace(/\D/g, '')
     if (digits.length > 1) {
       setOtp([...digits.slice(0, 6), ...Array.from({ length: Math.max(0, 6 - digits.length) }, () => '')])
+      lastAutoVerifyCode.current = null
       digitRefs.current[Math.min(digits.length, 5)]?.focus()
       return
     }
     const next = [...otp]
     next[index] = digits
+    lastAutoVerifyCode.current = null
     setOtp(next)
     if (digits && index < 5) digitRefs.current[index + 1]?.focus()
   }
@@ -113,25 +119,36 @@ export function PhoneVerifyDialog({ initialPhone = '', allowSkip, onClose, onVer
     if (event.key === 'ArrowRight' && index < 5) digitRefs.current[index + 1]?.focus()
   }
 
-  async function verifyCode() {
-    if (lockoutRemaining > 0) return
-    if (!challengeId || otp.join('').length !== 6) {
+  const verifyCode = useCallback(async (codeOverride?: string) => {
+    if (busy || lockoutRemaining > 0 || verifyingCode.current !== null) return
+    const code = codeOverride ?? otp.join('')
+    if (!challengeId || code.length !== 6) {
       setError('Enter the 6-digit code.')
       return
     }
+    verifyingCode.current = code
     setBusy(true)
     setError(null)
     try {
-      const result = await authApi.confirmPhoneVerification(phone, otp.join(''))
+      const result = await authApi.confirmPhoneVerification(phone, code)
       await onVerified(result)
       setStep('success')
       closeTimer.current = window.setTimeout(onClose, 650)
     } catch (verifyError) {
       showRequestError(verifyError, 'The code could not be verified.')
     } finally {
+      verifyingCode.current = null
       setBusy(false)
     }
-  }
+  }, [busy, lockoutRemaining, challengeId, otp, phone, onVerified, onClose, showRequestError])
+
+  useEffect(() => {
+    if (step !== 'code' || busy || lockoutRemaining > 0) return
+    const code = otp.join('')
+    if (code.length !== 6 || lastAutoVerifyCode.current === code) return
+    lastAutoVerifyCode.current = code
+    void verifyCode(code)
+  }, [otp, step, busy, lockoutRemaining, verifyCode])
 
   function changeNumber() {
     setStep('phone')
@@ -188,15 +205,16 @@ export function PhoneVerifyDialog({ initialPhone = '', allowSkip, onClose, onVer
             autoComplete="off"
             inputMode="numeric"
             maxLength={1}
+            disabled={busy || lockoutRemaining > 0}
             value={digit}
             onChange={(event) => changeDigit(index, event.target.value)}
             onKeyDown={(event) => handleDigitKeyDown(index, event)}
             onPaste={pasteCode}
           />)}
         </div>
-        <button className="button button-primary phone-verify-action" type="button" onClick={() => void verifyCode()} disabled={busy || lockoutRemaining > 0 || otp.join('').length !== 6}>
-          {busy ? 'Verifying…' : 'Verify'}
-        </button>
+        <p className="phone-verify-help" role="status" aria-live="polite">
+          {busy ? 'Verifying code…' : 'Enter all 6 digits to verify automatically.'}
+        </p>
         <div className="phone-verify-links">
           <button type="button" onClick={changeNumber} disabled={busy}>Change number</button>
           {resendRemaining > 0

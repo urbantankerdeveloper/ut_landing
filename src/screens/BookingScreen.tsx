@@ -245,6 +245,12 @@ function calculateDiscount(coupon: CouponRecord, subtotal: number) {
   return Math.min(isPercentage ? Math.round(subtotal * value / 100) : Math.round(value), subtotal)
 }
 
+function estimatedServiceUnits(item: BookingServiceDetails) {
+  const tankerServices = ['water_tanker', 'sewage_tanker', 'emergency_water', 'empty_tanker']
+  const quantityServices = ['drinking_water', 'tank_cleaning', 'rmc_mix']
+  return Number(tankerServices.includes(item.serviceId) ? item.tankerCount : quantityServices.includes(item.serviceId) ? item.quantity : 1) || 1
+}
+
 function estimatedServiceAmount(item: BookingServiceDetails, service: { price: number; optionSurchargesPaise?: Record<string, Record<string, number>> } | undefined, testAmountRupees: number | null = null) {
   if (testAmountRupees !== null) return testAmountRupees
   const basePrice = service?.price ?? 0
@@ -258,9 +264,7 @@ function estimatedServiceAmount(item: BookingServiceDetails, service: { price: n
     : 1
   const depth = Number(item.depth)
   const depthFactor = item.serviceId === 'borewell_service' && Number.isFinite(depth) && depth > 0 ? depth / 100 : 1
-  const tankerServices = ['water_tanker', 'sewage_tanker', 'emergency_water', 'empty_tanker']
-  const quantityServices = ['drinking_water', 'tank_cleaning', 'rmc_mix']
-  const units = Number(tankerServices.includes(item.serviceId) ? item.tankerCount : quantityServices.includes(item.serviceId) ? item.quantity : 1) || 1
+  const units = estimatedServiceUnits(item)
   const optionSurchargesPaise = service?.optionSurchargesPaise ?? {}
   const surchargePaise = (['capacity', 'waterType', 'serviceType', 'grade', 'pump', 'materialType'] as const).reduce((sum, field) => {
     const selected = item[field]
@@ -268,6 +272,17 @@ function estimatedServiceAmount(item: BookingServiceDetails, service: { price: n
     return sum + (Number.isFinite(surcharge) && surcharge > 0 ? surcharge / 100 : 0)
   }, 0)
   return Math.round((basePrice * capacityFactor * depthFactor + surchargePaise) * units)
+}
+
+function formatBookingSummaryDate(value: string) {
+  const date = new Date(`${value}T00:00:00`)
+  if (Number.isNaN(date.getTime())) return value
+  const dateLabel = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short' }).format(date)
+  const today = new Date()
+  const isToday = date.getFullYear() === today.getFullYear()
+    && date.getMonth() === today.getMonth()
+    && date.getDate() === today.getDate()
+  return `${isToday ? 'Today, ' : ''}${dateLabel}`
 }
 
 function formatOfferDiscount(offer: CouponRecord) {
@@ -325,7 +340,7 @@ function isValidDeliveryDate(value: string) {
 
 const DRAFT_PERSIST_DELAY_MS = 300
 const phoneVerifyDialogEnabled = import.meta.env.VITE_PHONE_VERIFY_DIALOG_ENABLED === 'true'
-const stepperForms = import.meta.env.VITE_STEPPER_FORMS !== 'false'
+const stepperForms = import.meta.env.VITE_STEPPER_FORMS === 'true'
 
 export default function BookingScreen() {
   const [draft] = useState(loadBookingDraft)
@@ -354,6 +369,8 @@ export default function BookingScreen() {
   const gstPercentage = pricingQuery.data?.gstPercentage
   const gstRate = pricingQuery.data?.gstRate
   const gstWaived = pricingQuery.data?.gstWaived === true
+  const serviceFeePaise = pricingQuery.data?.serviceFeePaise
+  const serviceFee = serviceFeePaise === undefined ? undefined : serviceFeePaise / 100
   // Set only when the backend runs in test pricing mode (TEST_PRICING_ENABLED), so every line shows the test amount.
   const testAmountRupees = pricingQuery.data?.testPricingPerServicePaise == null ? null : pricingQuery.data.testPricingPerServicePaise / 100
   const phoneVerificationQuery = useCustomerPhoneVerification(isRegisteredCustomer)
@@ -392,6 +409,10 @@ export default function BookingScreen() {
   const details = { notes: getValues('notes') ?? '' }
   useEffect(() => {
     const flagsResolved = featureFlags.isSuccess || featureFlags.isError
+    if (featureFlags.isSuccess && !paymentMethod) {
+      setValue('paymentMethod', onlinePaymentEnabled ? 'gateway' : walletEnabled ? 'wallet' : 'cod')
+      return
+    }
     if (flagsResolved && ((!walletEnabled && paymentMethod === 'wallet')
       || (!onlinePaymentEnabled && paymentMethod === 'gateway'))) {
       setValue('paymentMethod', 'cod')
@@ -447,6 +468,7 @@ export default function BookingScreen() {
   const [otpPendingPhone, setOtpPendingPhone] = useState<string | null>(null)
   const [bookingCodeDialog, setBookingCodeDialog] = useState<{ phone: string; channel: 'whatsapp' | 'sms' } | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [draftSaveMessage, setDraftSaveMessage] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const bookingSubmitInProgress = useRef(false)
   const [bookingId, setBookingId] = useState<string | null>(draft.bookingId ?? null)
@@ -455,6 +477,9 @@ export default function BookingScreen() {
   const [quotedTotal, setQuotedTotal] = useState<number | null>(draft.quotedTotal ?? null)
   const [successBooking, setSuccessBooking] = useState<CompletedBooking | null>(null)
   const currentBookingStep = step === 'details' ? detailsStage : step === 'review' ? 3 : 4
+  const activeProgressStep: 1 | 2 | 3 | 4 = step === 'details'
+    ? stepperForms ? detailsStage === 0 ? 1 : 2 : serviceEntries.some((entry) => options.some((option) => option.code === entry.serviceId)) ? 2 : 1
+    : step === 'review' ? 3 : 4
   const currentBookingStepRef = useRef({ step, detailsStage })
   currentBookingStepRef.current = { step, detailsStage }
   const bookingHistoryInitialized = useRef(false)
@@ -554,9 +579,12 @@ export default function BookingScreen() {
     const serviceOption = options.find((option) => option.code === item.serviceId)
     return sum + estimatedServiceAmount(item, serviceOption, testAmountRupees)
   }, 0)
-  const gst = gstRate === undefined ? undefined : Math.round(subtotal * gstRate)
-  const total = Math.max(0, subtotal + (gst ?? 0) - couponDiscount)
-  const canReviewRequest = gstRate !== undefined
+  const priceBreakdownPending = gstRate === undefined || serviceFee === undefined
+  const gst = gstRate === undefined || serviceFee === undefined
+    ? undefined
+    : Math.round(Math.max(0, subtotal + serviceFee - couponDiscount) * gstRate)
+  const total = Math.max(0, subtotal + (serviceFee ?? 0) + (gst ?? 0) - couponDiscount)
+  const canReviewRequest = !priceBreakdownPending
     && activeServiceEntries.length > 0
     && activeServiceEntries.length === serviceEntries.length
     && isValidDeliveryDate(sharedDate)
@@ -1139,6 +1167,49 @@ export default function BookingScreen() {
     } finally { setIsSubmitting(false) }
   }
 
+  function saveBookingDraft() {
+    try {
+      const bookingDraft: BookingDraft = {
+        idempotencyKey,
+        selectedServices,
+        serviceEntries,
+        serviceItemsInitialized: hasInitializedServiceEntries,
+        serviceDetails,
+        capacity,
+        step,
+        detailsStage,
+        details: { notes: getValues('notes') ?? '' },
+        locationAddress: sharedLocation,
+        locationEdited: locationEditedByCustomer.current,
+        coordinates: sharedCoordinates ? { latitude: sharedCoordinates.lat, longitude: sharedCoordinates.lng } : null,
+        region,
+        addressLabel,
+        addressCity,
+        addressPincode,
+        saveAddress: saveAddressForFuture,
+        savedAddressId,
+        sharedDate,
+        preferredTime,
+        phone,
+        paymentMethod,
+        couponCode,
+        couponDiscount,
+        guestName,
+        notificationEmail,
+        phoneChallenges,
+        bookingId,
+        paymentBookingId,
+        quotedTotal,
+      }
+      sessionStorage.setItem(BOOKING_DRAFT_KEY, JSON.stringify(bookingDraft))
+      setDraftSaveMessage(c.submit.draftSaved)
+      setError(null)
+    } catch {
+      setDraftSaveMessage(null)
+      setError(c.submit.draftSaveFailed)
+    }
+  }
+
   async function payOnDeliveryInstead() {
     if (!bookingId || !paymentBookingId) return
     setIsSubmitting(true)
@@ -1162,9 +1233,24 @@ export default function BookingScreen() {
     const serviceOption = options.find((option) => option.code === item.serviceId)
     const unitPrice = serviceOption?.price ?? 0
     const estimatePending = unitPrice <= 0
-    return { id: activeServiceEntries[index]?.id ?? `${item.serviceId}-${index}`, label: duplicateCount ? c.serviceSummary.duplicateLabel(serviceName, duplicateCount + 1) : serviceName, detail: details, amount: estimatedServiceAmount(item, serviceOption, testAmountRupees), estimatePending }
+    const amount = estimatedServiceAmount(item, serviceOption, testAmountRupees)
+    const quantity = estimatedServiceUnits(item)
+    return {
+      id: activeServiceEntries[index]?.id ?? `${item.serviceId}-${index}`,
+      label: duplicateCount ? c.serviceSummary.duplicateLabel(serviceName, duplicateCount + 1) : serviceName,
+      detail: details,
+      summaryDetail: item.capacity || item.serviceType || '',
+      quantity,
+      unitAmount: amount / quantity,
+      amount,
+      estimatePending,
+    }
   })
-  const bookingWizardIndicator = null
+  const summaryTime = c.slot.timeSlots.find((slot) => slot.value === preferredTime)?.label ?? preferredTime
+  const summarySchedule = sharedDate
+    ? [formatBookingSummaryDate(sharedDate), summaryTime].filter(Boolean).join(' · ')
+    : undefined
+  const bookingWizardIndicator = <BookingProgress activeStep={activeProgressStep} />
 
   if (step === 'success') return <section className="booking-screen">
     <div className="booking-new-shell booking-success-shell">
@@ -1215,18 +1301,13 @@ export default function BookingScreen() {
 
   if (step === 'review' || step === 'payment') return <section className="booking-screen">
     <BookingHero onBack={() => navigate('home')} />
-    <div className="booking-new-shell">{!stepperForms && <BookingProgress activeStep={step === 'review' ? 2 : 3} />}<div className="booking-new-grid">
+    <div className="booking-new-shell">{bookingWizardIndicator}<div className="booking-new-grid">
       <div className="booking-form">
-        {bookingWizardIndicator}
         <BookingSection
-          number={stepperForms ? step === 'review' ? '04' : '05' : step === 'review' ? '✓' : '03'}
-          title={stepperForms
-            ? step === 'review' ? c.sections.payment.title : c.sections.review.title
-            : step === 'review' ? c.sections.review.title : c.sections.payment.title}
-          description={stepperForms
-            ? step === 'review' ? c.sections.payment.description : c.sections.review.description
-            : step === 'review' ? c.sections.review.description : c.sections.payment.description}>
-          {stepperForms && step === 'payment' ? <>
+          number={step === 'review' ? '03' : '04'}
+          title={step === 'review' ? c.sections.review.title : c.sections.payment.title}
+          description={step === 'review' ? c.sections.review.description : c.sections.payment.description}>
+          {stepperForms && step === 'review' ? <>
             <section className="booking-wizard-review-section">
               <div className="booking-wizard-review-heading"><h3>Services</h3><button type="button" onClick={() => goToCompletedBookingStep(0)}>Edit</button></div>
               {summaryItems.map((item) => <p key={item.id}><b>{item.label}</b>{item.detail ? ` · ${item.detail}` : ''}</p>)}
@@ -1239,15 +1320,12 @@ export default function BookingScreen() {
               <div className="booking-wizard-review-heading"><h3>Schedule & quantity</h3><button type="button" onClick={() => goToCompletedBookingStep(2)}>Edit</button></div>
               <p>{c.review.scheduleValue(sharedDate, preferredTime)}</p><p>{details.notes || c.review.none}</p>
             </section>
-            <section className="booking-wizard-review-section">
-              <div className="booking-wizard-review-heading"><h3>Payment</h3><button type="button" onClick={() => goToCompletedBookingStep(3)}>Edit</button></div>
-              <p>{c.payment.methods.find((method) => method.id === paymentMethod)?.title ?? c.errors.choosePaymentMethod}</p>
-            </section>
             <div className="booking-price-summary">
-              <div><span>{c.payment.services}</span><b>{c.payment.inr(subtotal.toLocaleString('en-IN'))}</b></div>
+              <div><span>{c.summary.subtotalLabel}</span><b>{c.payment.inr(subtotal.toLocaleString('en-IN'))}</b></div>
+              <div><span>{c.summary.serviceFeeLabel}</span><b>{serviceFee === undefined ? '—' : c.payment.inr(serviceFee.toLocaleString('en-IN'))}</b></div>
               <div><span>{gstWaived ? c.payment.gstWaived : c.payment.gst(gstPercentage)}</span><b>{gst === undefined ? '—' : c.payment.inr(gst.toLocaleString('en-IN'))}</b></div>
               {couponDiscount > 0 && <div><span>{c.payment.couponDiscount}</span><b>{c.payment.couponDiscountAmount(couponDiscount.toLocaleString('en-IN'))}</b></div>}
-              <div className="booking-price-total"><span>{c.payment.total}</span><b>{c.payment.inr(total.toLocaleString('en-IN'))}</b></div>
+              <div className="booking-price-total"><span>{c.summary.totalPayableLabel}</span><b>{priceBreakdownPending ? '—' : c.payment.inr(total.toLocaleString('en-IN'))}</b></div>
             </div>
             {paymentFailure && <div className="payment-recovery" role="alert">
               <p>{paymentFailureMessage}</p>
@@ -1261,7 +1339,7 @@ export default function BookingScreen() {
               </div>
             </div>}
             <label className="check-line booking-consent"><input type="checkbox" checked={reviewConsent} onChange={(event) => setReviewConsent(event.target.checked)} /> {c.review.consent}</label>
-          </> : <>
+          </> : step === 'review' && !stepperForms ? <>
             <dl className="detail-grid"><div><dt>{c.review.deliverTo}</dt><dd>{sharedDeliveryAddress}</dd></div><div><dt>{c.review.contact}</dt><dd>{c.review.contactValue(guestName, phone)}</dd></div><div><dt>{c.review.schedule}</dt><dd>{c.review.scheduleValue(sharedDate, preferredTime)}</dd></div><div><dt>{c.review.additionalRequirements}</dt><dd>{details.notes || c.review.none}</dd></div></dl>
             {serviceItems.map((item, index) => {
               const name = options.find((option) => option.code === item.serviceId)?.label ?? item.serviceId
@@ -1270,23 +1348,33 @@ export default function BookingScreen() {
               const estimatePending = unitPrice <= 0
               return <div className="review-item" key={activeServiceEntries[index]?.id ?? index}><h3>{duplicateCount ? c.serviceSummary.duplicateLabel(name, duplicateCount + 1) : name}</h3><p>{[item.serviceType, item.waterType, item.capacity, item.tankerCount ? c.serviceSummary.tankers(item.tankerCount) : '', item.depth ? c.serviceSummary.depth(item.depth) : '', item.quantity, item.grade, item.pump, item.pickupLocation, item.materialType, item.details].filter(Boolean).join(c.serviceSummary.separator)}</p><p>{estimatePending ? c.serviceSummary.quotePending : c.review.estimatedLine(estimatedServiceAmount(item, options.find((option) => option.code === item.serviceId), testAmountRupees).toLocaleString('en-IN'), sharedDate, sharedLocation)}</p></div>
             })}
-          </>}
+          </> : null}
           {step === 'review' && !stepperForms && <>
             <label className="check-line booking-consent"><input type="checkbox" checked={reviewConsent} onChange={(event) => setReviewConsent(event.target.checked)} /> {c.review.consent}</label>
             <button className="button button-primary booking-review-button" type="button" disabled={!reviewConsent} onClick={() => setStep('payment')}>{c.review.continueToPayment} <ArrowRight size={16} /></button>
           </>}
-          {step === 'payment' && stepperForms && <>
+          {step === 'review' && stepperForms && <>
             <label className="check-line booking-consent"><input type="checkbox" checked={reviewConsent} onChange={(event) => setReviewConsent(event.target.checked)} /> {c.review.consent}</label>
           </>}
-          {((step === 'payment' && !stepperForms) || (step === 'review' && stepperForms)) && <>
+          {step === 'payment' && <>
             <div className="guest-verification"><p className="eyebrow">{c.verification.eyebrow}</p><p className="verification-success">{c.payment.verifiedNote}</p></div>
-            {couponMessage && <p className={couponDiscount ? 'coupon-success' : 'coupon-error'} role="status">{couponMessage}</p>}
-            <div className="booking-price-summary"><div><span>{c.payment.services}</span><b>{c.payment.inr(subtotal.toLocaleString('en-IN'))}</b></div><div><span>{gstWaived ? c.payment.gstWaived : c.payment.gst(gstPercentage)}</span><b>{gst === undefined ? '—' : c.payment.inr(gst.toLocaleString('en-IN'))}</b></div>{couponDiscount > 0 && <div><span>{c.payment.couponDiscount}</span><b>{c.payment.couponDiscountAmount(couponDiscount.toLocaleString('en-IN'))}</b></div>}<div className="booking-price-total"><span>{c.payment.total}</span><b>{c.payment.inr(total.toLocaleString('en-IN'))}</b></div></div>
+            <section className="booking-payment-coupons">
+              <h3>{c.payment.couponsHeading}</h3>
+              <div className="booking-coupon-row"><label className="field">{c.slot.haveCoupon}<input {...register('couponCode')} onChange={(event) => setValue('couponCode', event.target.value.toUpperCase())} placeholder={c.slot.couponPlaceholder} /></label><button className="button button-quiet" type="button" onClick={() => void applyCoupon()} disabled={couponValidation.isPending}>{couponValidation.isPending ? c.slot.checkingCoupon : c.slot.applyCoupon}</button><p className={`coupon-feedback ${couponDiscount ? 'coupon-success' : 'coupon-error'}`} role="status">{couponMessage ?? ''}</p></div>
+              <div className="booking-coupon-carousel"><div className="coupon-carousel-heading"><span>{c.slot.availableCoupons}</span></div><div className="booking-coupon-list">{(offersQuery.data ?? []).map((offer) => <button type="button" className={`booking-coupon-card ${couponCode === offer.code ? 'is-selected' : ''}`} key={offer.code} onClick={() => void applyCoupon(offer.code)}><strong>{offer.code}</strong><span>{formatOfferDiscount(offer)}</span><small>{offer.title}{offer.valid_until ? c.slot.validThrough(new Date(offer.valid_until).toLocaleDateString()) : c.slot.noExpiry}</small></button>)}</div></div>
+            </section>
+            <div className="booking-price-summary">
+              <div><span>{c.summary.subtotalLabel}</span><b>{c.payment.inr(subtotal.toLocaleString('en-IN'))}</b></div>
+              <div><span>{c.summary.serviceFeeLabel}</span><b>{serviceFee === undefined ? '—' : c.payment.inr(serviceFee.toLocaleString('en-IN'))}</b></div>
+              <div><span>{gstWaived ? c.payment.gstWaived : c.payment.gst(gstPercentage)}</span><b>{gst === undefined ? '—' : c.payment.inr(gst.toLocaleString('en-IN'))}</b></div>
+              {couponDiscount > 0 && <div><span>{c.payment.couponDiscount}</span><b>{c.payment.couponDiscountAmount(couponDiscount.toLocaleString('en-IN'))}</b></div>}
+              <div className="booking-price-total"><span>{c.summary.totalPayableLabel}</span><b>{priceBreakdownPending ? '—' : c.payment.inr(total.toLocaleString('en-IN'))}</b></div>
+            </div>
             <div className="payment-choice-list">
               {walletEnabled && <label className={paymentMethod === 'wallet' ? 'selected' : ''}><input type="radio" name="payment" checked={paymentMethod === 'wallet'} onChange={() => setValue('paymentMethod', 'wallet')} /><Wallet size={18} /><span><b>{c.payment.methods[0].title}</b><small>{c.payment.methods[0].detail}</small></span></label>}
               {onlinePaymentEnabled && <label className={paymentMethod === 'gateway' ? 'selected' : ''}><input type="radio" name="payment" checked={paymentMethod === 'gateway'} onChange={() => setValue('paymentMethod', 'gateway')} /><CreditCard size={18} /><span><b>{c.payment.methods[1].title}</b><small>{c.payment.methods[1].detail}</small></span></label>}
               <label className={paymentMethod === 'cod' ? 'selected' : ''}><input type="radio" name="payment" checked={paymentMethod === 'cod'} onChange={() => setValue('paymentMethod', 'cod')} /><Banknote size={18} /><span><b>{c.payment.methods[2].title}</b><small>{c.payment.methods[2].detail}</small></span></label>
-              {!stepperForms && paymentFailure ? <div className="payment-recovery" role="alert">
+              {paymentFailure ? <div className="payment-recovery" role="alert">
                 <p>{paymentFailureMessage}</p>
                 <div className="action-row">
                   {paymentFailure.kind === 'verification'
@@ -1296,38 +1384,67 @@ export default function BookingScreen() {
                         <button className="button button-quiet" type="button" disabled={isSubmitting} onClick={() => void payOnDeliveryInstead()}>{c.payment.payOnDelivery}</button>
                       </>}
                 </div>
-              </div> : !stepperForms && <button className="button button-primary button-large" disabled={isSubmitting || gstRate === undefined} onClick={() => void confirmBooking()}>{isSubmitting ? c.payment.processing : c.payment.confirmBooking(total.toLocaleString('en-IN'))} <Check size={16} /></button>}
+              </div> : !stepperForms && <button className="button button-primary button-large" disabled={isSubmitting || priceBreakdownPending || !reviewConsent || !paymentMethod} onClick={() => void confirmBooking()}>{isSubmitting ? c.payment.processing : c.payment.confirmBooking(total.toLocaleString('en-IN'))} <Check size={16} /></button>}
             </div>
           </>}
           {error && <p className="login-error" role="alert">{error}</p>}
         </BookingSection>
         {stepperForms
-          ? <div className="booking-step-navigation">
-              <button className="button button-quiet" type="button" onClick={() => window.history.back()}><ArrowLeft size={14} /> Back</button>
-              <span />
-              {step === 'review'
-                ? <button className="button button-primary" type="button" disabled={!paymentMethod || gstRate === undefined} onClick={() => {
-                    setError(null)
-                    setReviewConsent(false)
-                    pushBookingWizardHistory(4)
-                    setStep('payment')
-                  }}>Continue to review <ArrowRight size={16} /></button>
-                : <button className="button button-primary" type="button" disabled={!reviewConsent || isSubmitting || gstRate === undefined || !paymentMethod} onClick={() => void confirmBooking()}>{isSubmitting ? c.payment.processing : c.payment.confirmBooking(total.toLocaleString('en-IN'))} <Check size={16} /></button>}
-            </div>
-          : <button className="back-link" type="button" onClick={() => setStep(step === 'payment' ? 'review' : 'details')}><ArrowLeft size={14} /> {c.payment.back}</button>}
+        ? <div className="booking-step-navigation">
+            <button className="button button-quiet" type="button" onClick={() => window.history.back()}><ArrowLeft size={14} /> Back</button>
+            <button className="button button-quiet" type="button" onClick={saveBookingDraft}>{c.submit.saveDraft}</button>
+            {draftSaveMessage && <span className="booking-draft-status" role="status">{draftSaveMessage}</span>}
+            {step === 'review'
+              ? <button className="button button-primary" type="button" disabled={!reviewConsent || priceBreakdownPending} onClick={() => {
+                  setError(null)
+                  pushBookingWizardHistory(4)
+                  setStep('payment')
+                }}>{c.review.continueToPayment} <ArrowRight size={16} /></button>
+              : <button className="button button-primary" type="button" disabled={!reviewConsent || isSubmitting || priceBreakdownPending || !paymentMethod} onClick={() => void confirmBooking()}>{isSubmitting ? c.payment.processing : c.payment.confirmBooking(total.toLocaleString('en-IN'))} <Check size={16} /></button>}
+          </div>
+        : <button className="back-link" type="button" onClick={() => setStep(step === 'payment' ? 'review' : 'details')}><ArrowLeft size={14} /> {c.payment.back}</button>}
       </div>
-      <BookingSummary items={summaryItems} total={total} />
+      <BookingSummary
+        items={summaryItems}
+        subtotal={subtotal}
+        serviceFee={serviceFee}
+        gst={gst}
+        gstPercentage={gstPercentage}
+        gstWaived={gstWaived}
+        couponDiscount={couponDiscount}
+        total={total}
+        schedule={summarySchedule}
+        pricingPending={priceBreakdownPending}
+        actionLabel={step === 'review'
+          ? c.review.continueToPayment
+          : !paymentMethod
+            ? c.payment.chooseMethod
+            : paymentMethod === 'cod'
+            ? c.payment.confirmBooking(total.toLocaleString('en-IN'))
+            : c.summary.payButton(total.toLocaleString('en-IN'))}
+        actionDisabled={step === 'review'
+          ? !reviewConsent || priceBreakdownPending
+          : !reviewConsent || isSubmitting || priceBreakdownPending || !paymentMethod}
+        actionBusy={step === 'payment' && isSubmitting}
+        onAction={step === 'review'
+          ? () => {
+              if (!reviewConsent || priceBreakdownPending) return
+              setError(null)
+              if (stepperForms) pushBookingWizardHistory(4)
+              setStep('payment')
+            }
+          : () => { void confirmBooking() }}
+      />
     </div></div>
   </section>
 
   return <section className="booking-screen">
     <BookingHero onBack={() => navigate('home')} />
-    <div className="booking-new-shell">{!stepperForms && <BookingProgress activeStep={1} />}
+    <div className="booking-new-shell">{bookingWizardIndicator}
       <form noValidate className="booking-new-grid" onSubmit={stepperForms && detailsStage < 2
         ? (event) => { event.preventDefault(); void nextBookingDetailsStage() }
         : handleSubmit(review, (invalid) => setError(invalid.selectedServices?.message ?? invalid.phone?.message ?? invalid.guestName?.message ?? invalid.notificationEmail?.message ?? invalid.notes?.message ?? c.submit.fallbackError))}>
         <div className="booking-form">
-          {bookingWizardIndicator}
           <div hidden={stepperForms && detailsStage !== 0}>
           <BookingSection number="01" title={c.sections.services.title} description={c.sections.services.description}>
             {activeServiceEntries.map((entry, index) => <BookingServiceItem key={entry.id} entry={entry} index={index} options={options} value={serviceDetails[entry.id] ?? serviceDraftFor(entry.serviceId)} errors={serviceFieldErrors[entry.id]} onServiceChange={changeServiceEntry} onFieldChange={updateServiceDetails} onRemove={removeServiceEntry} />)}
@@ -1376,24 +1493,42 @@ export default function BookingScreen() {
           <BookingSection number="03" title={c.sections.slot.title} description={c.sections.slot.description}>
             <div className="split-fields"><label className="field">{c.slot.requiredDate}<input type="date" min={currentDateInputValue()} required value={sharedDate} onChange={(event) => setSharedDate(event.target.value)} /></label><label className="field">{c.slot.preferredTime}<select value={preferredTime} onChange={(event) => setPreferredTime(event.target.value)}>{c.slot.timeSlots.map((slot) => <option key={slot.value} value={slot.value}>{slot.label}</option>)}</select></label></div>
             <label className="field">{c.slot.additionalRequirements}<textarea {...register('notes')} rows={3} placeholder={c.slot.additionalRequirementsPlaceholder} /></label>
-            <div className="booking-coupon-row"><label className="field">{c.slot.haveCoupon}<input {...register('couponCode')} onChange={(event) => setValue('couponCode', event.target.value.toUpperCase())} placeholder={c.slot.couponPlaceholder} /></label><button className="button button-quiet" type="button" onClick={() => void applyCoupon()} disabled={couponValidation.isPending}>{couponValidation.isPending ? c.slot.checkingCoupon : c.slot.applyCoupon}</button><p className="coupon-feedback" role="status">{couponMessage ?? ''}</p></div>
-            <div className="booking-coupon-carousel"><div className="coupon-carousel-heading"><span>{c.slot.availableCoupons}</span></div><div className="booking-coupon-list">{(offersQuery.data ?? []).map((offer) => <button type="button" className={`booking-coupon-card ${couponCode === offer.code ? 'is-selected' : ''}`} key={offer.code} onClick={() => void applyCoupon(offer.code)}><strong>{offer.code}</strong><span>{formatOfferDiscount(offer)}</span><small>{offer.title}{offer.valid_until ? c.slot.validThrough(new Date(offer.valid_until).toLocaleDateString()) : c.slot.noExpiry}</small></button>)}</div></div>
           </BookingSection>
           </div>
           {error && <p className="login-error" role="alert">{error}</p>}
           {!stepperForms && <>
-            <button className="button button-primary booking-review-button" type="submit" disabled={!canReviewRequest}>{activeServiceEntries.length > 1 ? c.submit.reviewCombinedButton : c.submit.reviewButton} <ArrowRight size={16} /></button>
+            <div className="booking-step-navigation">
+              <button className="button button-quiet" type="button" onClick={saveBookingDraft}>{c.submit.saveDraft}</button>
+              {draftSaveMessage && <span className="booking-draft-status" role="status">{draftSaveMessage}</span>}
+              <button className="button button-primary booking-review-button" type="submit" disabled={!canReviewRequest}>{activeServiceEntries.length > 1 ? c.submit.reviewCombinedButton : c.submit.reviewButton} <ArrowRight size={16} /></button>
+            </div>
             {!canReviewRequest && <p className="booking-review-hint" role="status">{c.submit.reviewHint}</p>}
           </>}
           {stepperForms && <div className="booking-step-navigation">
             {detailsStage > 0 && <button className="button button-quiet" type="button" onClick={() => window.history.back()}>Back</button>}
+            <button className="button button-quiet" type="button" onClick={saveBookingDraft}>{c.submit.saveDraft}</button>
+            {draftSaveMessage && <span className="booking-draft-status" role="status">{draftSaveMessage}</span>}
             <span />
             {detailsStage < 2
               ? <button className="button button-primary" type="button" onClick={() => void nextBookingDetailsStage()}>Next <ArrowRight size={16} /></button>
               : <button className="button button-primary" type="submit" disabled={!canReviewRequest}>{activeServiceEntries.length > 1 ? 'Continue to payment' : 'Continue to payment'} <ArrowRight size={16} /></button>}
           </div>}
         </div>
-        <BookingSummary items={summaryItems} total={total} />
+        <BookingSummary
+          items={summaryItems}
+          subtotal={subtotal}
+          serviceFee={serviceFee}
+          gst={gst}
+          gstPercentage={gstPercentage}
+          gstWaived={gstWaived}
+          couponDiscount={couponDiscount}
+          total={total}
+          schedule={summarySchedule}
+          pricingPending={priceBreakdownPending}
+          actionLabel={activeServiceEntries.length > 1 ? c.submit.reviewCombinedButton : c.submit.reviewButton}
+          actionType="submit"
+          actionDisabled={!canReviewRequest}
+        />
       </form>
     </div>
     {locationModalOpen && <Suspense fallback={<div className="surface booking-map-loading" role="status">{c.location.loadingMap}</div>}><LocationPickerModal value={sharedCoordinates} addressGeocodingEnabled={featureFlags.data?.address_geocoding_enabled === true} onChange={(point, address) => updateMapLocation('shared', point, address)} onClose={() => setLocationModalOpen(false)} /></Suspense>}

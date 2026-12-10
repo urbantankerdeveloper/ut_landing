@@ -1,7 +1,7 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
 
 const services = [
-  { code: 'water_tanker', name: 'Water tanker', description: 'Reliable supply', base_price_paise: 250000, is_active: true },
+  { code: 'water_tanker', name: 'Water tanker', description: 'Reliable supply', base_price_paise: 145000, is_active: true },
   { code: 'tank_cleaning', name: 'Tank cleaning', description: 'Tank cleaning', base_price_paise: 180000, is_active: true },
 ]
 const offers = [
@@ -22,6 +22,7 @@ async function mockBookingApi(page: Page, verifiedPhone = false) {
     duplicate_phone_check_enabled: true,
     mpin_cooldown_enabled: true,
     multi_service_tasks_enabled: false,
+    multi_service_orders_enabled: false,
     order_tracking_board_enabled: true,
     vendor_earnings_realtime_enabled: true,
     online_payment_enabled: true,
@@ -30,6 +31,7 @@ async function mockBookingApi(page: Page, verifiedPhone = false) {
     admin_dashboard_v2_enabled: true,
     area_availability_enabled: true,
     partner_application_otp_enabled: true,
+    admin_approval_required_enabled: false,
     address_geocoding_enabled: true,
     invoice_generation_enabled: false,
     wallet_enabled: false,
@@ -46,14 +48,14 @@ async function mockBookingApi(page: Page, verifiedPhone = false) {
   await page.route('**/api/customer/addresses', fulfill([]))
   await page.route('**/api/customer/phone-verification', fulfill({ phone: '9876543210', verified: verifiedPhone }))
   await page.route('**/api/customer/services', fulfill(services))
-  await page.route('**/api/customer/pricing', fulfill({ gstPercentage: 18, gstRate: 0.18, testPricingPerServicePaise: null }))
-  await page.route('**/api/customer/pricing/me', fulfill({ gstPercentage: 18, gstRate: 0.18, gstWaived: false, testPricingPerServicePaise: null }))
+  await page.route('**/api/customer/pricing', fulfill({ gstPercentage: 18, gstRate: 0.18, serviceFeePaise: 10000, testPricingPerServicePaise: null }))
+  await page.route('**/api/customer/pricing/me', fulfill({ gstPercentage: 18, gstRate: 0.18, serviceFeePaise: 10000, gstWaived: false, testPricingPerServicePaise: null }))
   await page.route('**/api/customer/offers', fulfill(offers))
   await page.route('**/api/customer/coupons/validate', fulfill({ valid: true, coupon: { discount_type: 'percentage', discount_value: 10 } }))
   await page.route('**/api/customer/orders/quote', route => {
     const payload = route.request().postDataJSON() as Record<string, unknown>
     bookingPayloads.push(payload)
-    return fulfill({ id: 'booking-1', quotedAmountPaise: payload.couponCode ? 270000 : 295000 })(route)
+    return fulfill({ id: 'booking-1', quotedAmountPaise: payload.couponCode ? 165800 : 182900 })(route)
   })
   return bookingPayloads
 }
@@ -63,28 +65,37 @@ test('checkout keeps Card or UPI and cash available while Wallet is disabled', a
   await page.goto('/')
   await completeBookingDetails(page)
 
-  await expect(page.getByRole('radio', { name: /Card or UPI/ })).toBeVisible()
+  await expect(page.locator('.booking-summary')).toContainText('₹1,450')
+  await expect(page.locator('.booking-summary')).toContainText('₹100')
+  await expect(page.locator('.booking-summary')).toContainText('₹279')
+  await expect(page.locator('.booking-summary')).toContainText('₹1,829')
+  await expect(page.locator('.booking-summary-action')).toContainText('Pay ₹1,829')
+  await expect(page.locator('.booking-summary-action')).toBeEnabled()
+  await expect(page.getByRole('radio', { name: /Card or UPI/ })).toBeChecked()
   await expect(page.getByRole('radio', { name: /Cash on delivery/ })).toBeVisible()
   await expect(page.getByRole('radio', { name: /Wallet/ })).toHaveCount(0)
 })
 
-async function completeBookingDetails(page: Page, applyCoupon = false) {
+async function completeBookingDetails(page: Page, applyCoupon = false, useSummaryAction = false) {
   await page.getByRole('button', { name: /Book now|Start a new booking/ }).first().click()
   await page.locator('.booking-line').first().getByLabel('Water type').selectOption('Construction water')
   await page.getByRole('textbox', { name: 'Customer / company name' }).fill('Test Customer')
   await page.getByRole('textbox', { name: 'Full address' }).fill('MG Road, Chennai')
-  await page.getByLabel('Required date').fill('2026-11-20')
+  await page.getByLabel('Required date').fill(futureDateInputValue())
   await page.getByLabel('Preferred time').selectOption('07:00')
-  await expect(page.locator('.booking-coupon-card')).toHaveCount(2)
-  if (applyCoupon) await page.getByRole('button', { name: /WELCOME10/ }).click()
   await page.getByRole('textbox', { name: /Mobile number/ }).fill('9876543210')
   await page.getByRole('button', { name: 'Send code' }).click()
-  await page.getByRole('textbox', { name: 'Mobile verification code' }).fill('123456')
-  await page.getByRole('button', { name: 'Verify' }).click()
+  for (const [index, digit] of Array.from('123456').entries()) {
+    await page.getByLabel(`Digit ${index + 1} of 6`).fill(digit)
+  }
   await expect(page.getByText('Mobile number verified. It can be used for all selected services.')).toBeVisible()
-  await page.getByRole('button', { name: 'Review Summary' }).click()
+  if (useSummaryAction) await page.locator('.booking-summary-action').click()
+  else await page.locator('.booking-form').getByRole('button', { name: 'Review booking' }).click()
   await page.getByRole('checkbox', { name: /I confirm these requirements/ }).check()
-  await page.getByRole('button', { name: /Continue to payment/ }).click()
+  if (useSummaryAction) await page.locator('.booking-summary-action').click()
+  else await page.locator('.booking-form').getByRole('button', { name: /Continue to payment/ }).click()
+  await expect(page.locator('.booking-coupon-card')).toHaveCount(2)
+  if (applyCoupon) await page.getByRole('button', { name: /WELCOME10/ }).click()
 }
 
 test('homepage fits a narrow mobile viewport without horizontal scrolling', async ({ page }) => {
@@ -157,14 +168,17 @@ test('guest can verify mocked OTP and complete COD booking without leaving payme
   await mockBookingApi(page)
 
   await page.goto('/')
-  await completeBookingDetails(page, true)
+  await completeBookingDetails(page, true, true)
 
-  await expect(page.locator('.booking-price-total')).toContainText('2,700')
+  await expect(page.locator('.booking-price-total')).toContainText('1,658')
+  await expect(page.locator('.booking-summary')).toContainText('Service fee')
+  await expect(page.locator('.booking-summary')).toContainText('₹100')
+  await expect(page.locator('.booking-summary-action')).toContainText('Pay ₹1,658')
   await expect(page.getByText('This shared number is verified and will receive booking updates and delivery OTPs.')).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Choose how to pay.' })).toBeVisible()
-  await expect(page.getByRole('button', { name: /Confirm booking · INR 2,700/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /Confirm booking · INR 1,658/ })).toBeVisible()
   await page.getByRole('radio', { name: /Cash on delivery/ }).check()
-  await page.getByRole('button', { name: /Confirm booking/ }).click()
+  await page.locator('.booking-summary-action').click()
   const successHeading = page.getByRole('heading', { name: 'Your booking is ready.' })
   await expect(successHeading).toBeVisible()
   const headerBottom = await page.locator('.site-header').evaluate((header) => header.getBoundingClientRect().bottom)
@@ -193,7 +207,7 @@ test('authenticated customer can complete COD booking', async ({ page }) => {
   await page.goto('/')
   await completeBookingDetails(page)
   await page.getByRole('radio', { name: /Cash on delivery/ }).check()
-  await page.getByRole('button', { name: /Confirm booking/ }).click()
+  await page.locator('.booking-form').getByRole('button', { name: /Confirm booking/ }).click()
   await expect(page.getByRole('heading', { name: 'Your booking is ready.' })).toBeVisible()
 })
 
@@ -225,37 +239,34 @@ test('registered customer can select a saved address and save a new one during b
   await page.getByRole('checkbox', { name: /Save this address to my account/ }).check()
   await page.getByRole('textbox', { name: 'City' }).fill('Chennai')
   await page.getByRole('textbox', { name: 'Pincode' }).fill('600001')
-  await page.getByRole('button', { name: 'Review Summary' }).click()
+  await page.locator('.booking-form').getByRole('button', { name: 'Review booking' }).click()
   await page.getByRole('checkbox', { name: /I confirm these requirements/ }).check()
-  await page.getByRole('button', { name: /Continue to payment/ }).click()
+  await page.locator('.booking-form').getByRole('button', { name: /Continue to payment/ }).click()
   await page.getByRole('radio', { name: /Cash on delivery/ }).check()
-  await page.getByRole('button', { name: /Confirm booking/ }).click()
+  await page.locator('.booking-form').getByRole('button', { name: /Confirm booking/ }).click()
 
   await expect(page.getByRole('heading', { name: 'Your booking is ready.' })).toBeVisible()
   expect(savedAddress).toEqual({ label: 'Project site', address: 'MG Road, Chennai', city: 'Chennai', pincode: '600001' })
 })
 
-test('verified saved phone skips OTP until the customer changes the number', async ({ page }) => {
-  await page.addInitScript(() => {
-    sessionStorage.setItem('urban-tanker-auth', JSON.stringify({
-      state: { user: { username: 'customer@example.com', name: 'Test Customer', role: 'customer' } },
-      version: 0,
-    }))
-  })
-  await mockBookingApi(page, true)
+test('booking auto-verifies the phone after six digits and clears verification when it changes', async ({ page }) => {
+  await mockBookingApi(page)
   await page.goto('/')
   await page.getByRole('button', { name: /Book now|Start a new booking/ }).first().click()
 
   const mobileInput = page.getByRole('textbox', { name: 'Mobile number' })
-  await expect(mobileInput).toHaveValue('9876543210')
+  await mobileInput.fill('9876543210')
+  await page.getByRole('button', { name: 'Send code' }).click()
+  for (const [index, digit] of Array.from('123456').entries()) {
+    await page.getByLabel(`Digit ${index + 1} of 6`).fill(digit)
+  }
   await expect(page.getByText('Mobile number verified. It can be used for all selected services.')).toBeVisible()
-  await expect(page.getByRole('textbox', { name: 'Mobile verification code' })).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Send code' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Verify' })).toHaveCount(0)
 
   await mobileInput.fill('9123456789')
-  await expect(page.getByRole('textbox', { name: 'Mobile verification code' })).toBeVisible()
+  await expect(page.getByRole('group', { name: '6-digit verification code' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Send code' })).toBeVisible()
-  await expect(page.getByText('Mobile number verified. It can be used for all selected services.')).toHaveCount(0)
+  await expect(page.getByText('Verify the shared contact number once for this booking.')).toBeVisible()
 })
 
 test('service items can be added separately and removed independently', async ({ page }) => {
@@ -330,7 +341,12 @@ test('booking validates each service date and requirement before review', async 
   await page.getByRole('textbox', { name: 'Required date' }).fill(pastDate)
   await page.getByRole('textbox', { name: 'Full address' }).fill('MG Road, Chennai')
   await page.getByRole('textbox', { name: /Mobile number/ }).fill('9876543210')
-  const reviewButton = page.getByRole('button', { name: 'Review Summary' })
+  await page.getByRole('button', { name: 'Send code' }).click()
+  for (const [index, digit] of Array.from('123456').entries()) {
+    await page.getByLabel(`Digit ${index + 1} of 6`).fill(digit)
+  }
+  await expect(page.getByText('Mobile number verified. It can be used for all selected services.')).toBeVisible()
+  const reviewButton = page.locator('.booking-form').getByRole('button', { name: 'Review booking' })
   await expect(reviewButton).toBeDisabled()
   await page.getByRole('textbox', { name: 'Required date' }).fill(futureDateInputValue())
   await expect(reviewButton).toBeEnabled()
@@ -348,14 +364,20 @@ test('shared address and date gate review for every service item', async ({ page
   await page.getByRole('button', { name: /Book now|Start a new booking/ }).first().click()
   await page.getByRole('button', { name: 'Add another service' }).click()
   await page.locator('.booking-line').nth(1).getByLabel('Service for item 2').selectOption('tank_cleaning')
-  const reviewButton = page.getByRole('button', { name: 'Review combined Summary' })
+  const reviewButton = page.locator('.booking-form').getByRole('button', { name: 'Review booking' })
   await expect(reviewButton).toBeDisabled()
   await page.getByRole('textbox', { name: 'Required date' }).fill(futureDateInputValue())
   await page.getByRole('textbox', { name: 'Full address' }).fill('MG Road, Chennai')
+  await page.getByRole('textbox', { name: 'Customer / company name' }).fill('Test Customer')
+  await page.getByRole('textbox', { name: 'Mobile number' }).fill('9876543210')
+  await page.getByRole('button', { name: 'Send code' }).click()
+  for (const [index, digit] of Array.from('123456').entries()) {
+    await page.getByLabel(`Digit ${index + 1} of 6`).fill(digit)
+  }
   await expect(page.getByRole('textbox', { name: 'Mobile number' })).toHaveValue('9876543210')
   await expect(page.getByText('Mobile number verified. It can be used for all selected services.')).toBeVisible()
   await expect(reviewButton).toBeEnabled()
-  await expect(page.getByRole('heading', { name: 'One booking. Every service you need.' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Book a service' })).toBeVisible()
 })
 
 test('multiple services retain separate details in one booking request', async ({ page }) => {
@@ -366,6 +388,7 @@ test('multiple services retain separate details in one booking request', async (
     }))
   })
   const bookingPayloads = await mockBookingApi(page)
+  const deliveryDate = futureDateInputValue()
 
   await page.goto('/')
   await page.getByRole('button', { name: /Book now|Start a new booking/ }).first().click()
@@ -375,19 +398,21 @@ test('multiple services retain separate details in one booking request', async (
   await page.locator('.booking-line').nth(0).getByLabel('Capacity').selectOption('6 KL')
   await page.locator('.booking-line').nth(1).getByLabel('Tank type').selectOption('Sump')
   await page.locator('.booking-line').nth(1).getByLabel('Number of tanks').fill('2')
-  await page.getByLabel('Required date').fill('2026-11-20')
+  await page.getByLabel('Required date').fill(deliveryDate)
   await page.getByLabel('Preferred time').selectOption('10:00')
   await page.getByRole('textbox', { name: 'Customer / company name' }).fill('Test Customer')
   await page.getByRole('textbox', { name: 'Full address' }).fill('MG Road, Chennai')
   await page.getByRole('textbox', { name: /Mobile number/ }).fill('9876543210')
   await page.getByRole('button', { name: 'Send code' }).click()
-  await page.getByRole('textbox', { name: 'Mobile verification code' }).fill('123456')
-  await page.getByRole('button', { name: 'Verify' }).click()
-  await page.getByRole('button', { name: 'Review combined Summary' }).click()
+  for (const [index, digit] of Array.from('123456').entries()) {
+    await page.getByLabel(`Digit ${index + 1} of 6`).fill(digit)
+  }
+  await expect(page.getByText('Mobile number verified. It can be used for all selected services.')).toBeVisible()
+  await page.locator('.booking-form').getByRole('button', { name: 'Review booking' }).click()
   await page.getByRole('checkbox', { name: /I confirm these requirements/ }).check()
-  await page.getByRole('button', { name: /Continue to payment/ }).click()
+  await page.locator('.booking-form').getByRole('button', { name: /Continue to payment/ }).click()
   await page.getByRole('radio', { name: /Cash on delivery/ }).check()
-  await page.getByRole('button', { name: /Confirm booking/ }).click()
+  await page.locator('.booking-form').getByRole('button', { name: /Confirm booking/ }).click()
 
   await expect(page.getByRole('heading', { name: 'Your combined booking is ready.' })).toBeVisible()
   await expect(page.getByText('Services booked')).toBeVisible()
@@ -402,7 +427,7 @@ test('multiple services retain separate details in one booking request', async (
   const submittedServices = bookingPayloads[0].services as Record<string, unknown>[]
   expect(submittedServices).toHaveLength(2)
   expect(submittedServices.map((service) => service.serviceId)).toEqual(['water_tanker', 'tank_cleaning'])
-  expect(submittedServices.map((service) => service.deliveryDate)).toEqual(['2026-11-20', '2026-11-20'])
+  expect(submittedServices.map((service) => service.deliveryDate)).toEqual([deliveryDate, deliveryDate])
   expect(submittedServices.map((service) => service.location)).toEqual([
     'MG Road, Chennai, South Chennai',
     'MG Road, Chennai, South Chennai',
@@ -426,11 +451,11 @@ test('booking blocks invalid mobile numbers before review', async ({ page }) => 
   await page.getByRole('textbox', { name: 'Full address' }).fill('MG Road, Chennai')
   await page.getByRole('textbox', { name: 'Required date' }).fill(futureDateInputValue())
   const mobileInput = page.getByRole('textbox', { name: 'Mobile number' })
-  await expect(mobileInput).toHaveValue('9876543210')
+  await mobileInput.fill('9876543210')
   await mobileInput.fill('123')
-  await expect(page.getByRole('button', { name: 'Review Summary' })).toBeDisabled()
-  await expect(page.getByRole('textbox', { name: 'Mobile verification code' })).toBeVisible()
-  await expect(page.getByRole('heading', { name: 'One booking. Every service you need.' })).toBeVisible()
+  await expect(page.locator('.booking-form').getByRole('button', { name: 'Review booking' })).toBeDisabled()
+  await expect(page.getByRole('group', { name: '6-digit verification code' })).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'Book a service' })).toBeVisible()
 })
 
 test('customer profile loads saved name, email, and phone values', async ({ page }) => {
@@ -534,9 +559,9 @@ test('customer can view booking details and repeat a multi-service booking', asy
   await page.getByRole('banner').getByRole('button', { name: 'My account', exact: true }).click()
   await page.getByRole('button', { name: 'My Bookings' }).click()
   await expect(page.getByRole('button', { name: 'New booking', exact: true })).toHaveCount(0)
-  await expect(page.getByRole('heading', { name: 'One booking. Every service you need.' })).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'Book a service' })).toHaveCount(0)
   await page.getByRole('button', { name: 'Book now', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'One booking. Every service you need.' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Book a service' })).toBeVisible()
   await page.getByRole('banner').getByRole('button', { name: 'My account', exact: true }).click()
   await page.getByRole('dialog', { name: 'Leave booking?' }).getByRole('button', { name: 'Leave booking' }).click()
   await page.getByRole('button', { name: 'My Bookings' }).click()
@@ -553,7 +578,7 @@ test('customer can view booking details and repeat a multi-service booking', asy
 
   await page.getByRole('button', { name: 'UT-BOOKING42', exact: true }).click()
   await page.getByRole('dialog', { name: 'Booking UT-BOOKING42' }).getByRole('button', { name: 'Book again' }).click()
-  await expect(page.getByRole('heading', { name: 'One booking. Every service you need.' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Book a service' })).toBeVisible()
   await expect(page.locator('.booking-line')).toHaveCount(2)
   await expect(page.getByRole('textbox', { name: 'Full address' })).toHaveValue('MG Road, Chennai')
   await expect(page.getByRole('textbox', { name: 'Required date' })).toHaveValue('2026-11-20')
@@ -578,14 +603,14 @@ test('signed-in customer stays on booking and confirms before leaving selected s
   await page.getByRole('button', { name: 'Book now', exact: true }).click()
 
   await expect(page.locator('.booking-line')).toHaveCount(1)
-  await expect(page.getByRole('heading', { name: 'One booking. Every service you need.' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Book a service' })).toBeVisible()
 
   await page.getByRole('banner').getByRole('button', { name: 'Urban Tanker home' }).click()
   const navigationDialog = page.getByRole('dialog', { name: 'Leave booking?' })
   await expect(navigationDialog).toContainText('Are you sure you want to leave the booking screen?')
   await navigationDialog.getByRole('button', { name: 'Stay on this page' }).click()
 
-  await expect(page.getByRole('heading', { name: 'One booking. Every service you need.' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Book a service' })).toBeVisible()
   await expect(page.locator('.booking-line')).toHaveCount(1)
   await page.getByRole('banner').getByRole('button', { name: 'Urban Tanker home' }).click()
   await page.getByRole('dialog', { name: 'Leave booking?' }).getByRole('button', { name: 'Leave booking' }).click()
@@ -611,7 +636,7 @@ test('signed-in customer is asked before leaving or refreshing the initial booki
   const navigationDialog = page.getByRole('dialog', { name: 'Leave booking?' })
   await expect(navigationDialog).toBeVisible()
   await navigationDialog.getByRole('button', { name: 'Stay on this page' }).click()
-  await expect(page.getByRole('heading', { name: 'One booking. Every service you need.' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Book a service' })).toBeVisible()
 
   let refreshPrompt = ''
   page.once('dialog', (dialog) => {

@@ -137,7 +137,12 @@ export function authenticatedRateLimitKey(request: Request, fallback: () => stri
 
 export function requireRole(...roles: string[]) {
   return (request: Request, response: Response, next: NextFunction) => {
-    if (!request.profile || !roles.includes(request.profile.role)) return response.status(403).json({ error: 'Insufficient permissions' })
+    if (!request.profile) return response.status(403).json({ error: 'Insufficient permissions' })
+    const adminRoles = new Set(['admin', 'super_admin', 'ops', 'finance'])
+    const isAdminRequest = roles.includes('admin')
+    const allowed = roles.includes(request.profile.role)
+      || (isAdminRequest && adminRoles.has(request.profile.role))
+    if (!allowed) return response.status(403).json({ error: 'Insufficient permissions' })
     next()
   }
 }

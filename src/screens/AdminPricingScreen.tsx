@@ -66,19 +66,31 @@ export function AdminPricingScreen({ onNotice }: { onNotice: (message: string) =
     }
 
     try {
-      await adminApi.saveService({
-        code: editing.code || undefined,
-        name: editing.name,
-        basePricePaise: editing.price,
-        isActive: true,
-        effectiveFrom: editing.from || undefined,
-        effectiveTo: editing.to || undefined,
-        capacityOptions: values(editing.capacityOptions),
-        detailOptions: values(editing.detailOptions),
-        waterTypeOptions: values(editing.waterTypeOptions),
-        tankerCountOptions: values(editing.tankerCountOptions),
-        optionSurchargesPaise,
-      }, editing.id)
+      if (!editing.id) {
+        await adminApi.saveService({
+          code: editing.code || undefined,
+          name: editing.name,
+          basePricePaise: editing.price,
+          isActive: true,
+          effectiveFrom: editing.from || undefined,
+          effectiveTo: editing.to || undefined,
+          capacityOptions: values(editing.capacityOptions),
+          detailOptions: values(editing.detailOptions),
+          waterTypeOptions: values(editing.waterTypeOptions),
+          tankerCountOptions: values(editing.tankerCountOptions),
+          optionSurchargesPaise,
+        })
+      } else {
+        await adminApi.savePricingDraft(editing.id, editing.price, {
+          effectiveFrom: editing.from || undefined,
+          effectiveTo: editing.to || undefined,
+          capacityOptions: values(editing.capacityOptions),
+          detailOptions: values(editing.detailOptions),
+          waterTypeOptions: values(editing.waterTypeOptions),
+          tankerCountOptions: values(editing.tankerCountOptions),
+          optionSurchargesPaise,
+        })
+      }
       setEditing(emptyDraft)
       setHistory(null)
       await query.refetch()
@@ -123,6 +135,10 @@ export function AdminPricingScreen({ onNotice }: { onNotice: (message: string) =
     <section className="admin-view-panel">
       <div className="view-panel-heading">
         <div><p className="eyebrow">{c.pricing.eyebrow}</p><h2>{c.pricing.title}</h2></div>
+        <div className="admin-analytics-actions">
+          <button className="button button-quiet" type="button" onClick={async () => { await adminApi.discardPricingDrafts(); await query.refetch(); onNotice('Pricing drafts discarded.') }}>Discard</button>
+          <button className="button button-primary" type="button" onClick={async () => { const result = await adminApi.publishPricingDrafts(); await query.refetch(); onNotice(`Published ${result.publishedCount} price changes.`) }}>Publish changes</button>
+        </div>
       </div>
       <form className="modal-form" onSubmit={(event) => void save(event)}>
         <div className="modal-form-row">

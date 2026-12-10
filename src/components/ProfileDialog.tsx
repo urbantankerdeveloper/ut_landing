@@ -40,6 +40,7 @@ export function ProfileDialog({ user, initialPhotoUrl, onClose }: {
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const digitRefs = useRef<Array<HTMLInputElement | null>>([])
+  const lastAutoVerifyCode = useRef<string | null>(null)
   const photoPreviewUrl = useRef<string | null>(null)
   const queryClient = useQueryClient()
   const userRef = useRef(user)
@@ -81,6 +82,14 @@ export function ProfileDialog({ user, initialPhotoUrl, onClose }: {
   useEffect(() => {
     if (codeKind) digitRefs.current[0]?.focus()
   }, [codeKind])
+
+  useEffect(() => {
+    if (!codeKind || busy) return
+    const otp = code.join('')
+    if (otp.length !== 6 || lastAutoVerifyCode.current === otp) return
+    lastAutoVerifyCode.current = otp
+    void verifyCode()
+  }, [code, codeKind, busy])
 
   const emailChanged = email.trim().toLowerCase() !== (user.email ?? '').trim().toLowerCase()
   const phoneDigits = phone.replace(/\D/g, '').slice(-10)
@@ -250,12 +259,14 @@ export function ProfileDialog({ user, initialPhotoUrl, onClose }: {
     if (!digits) return
     event.preventDefault()
     setCode([...digits, ...Array.from({ length: 6 - digits.length }, () => '')])
+    lastAutoVerifyCode.current = null
     digitRefs.current[Math.min(digits.length, 5)]?.focus()
   }
 
   function updateDigit(index: number, value: string) {
     const digits = value.replace(/\D/g, '')
     const next = [...code]
+    lastAutoVerifyCode.current = null
     if (digits.length > 1) {
       digits.slice(0, 6).split('').forEach((digit, offset) => { next[offset] = digit })
       setCode(next)

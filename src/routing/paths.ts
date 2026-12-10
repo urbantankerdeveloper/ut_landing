@@ -25,13 +25,14 @@ export const screenPaths: Record<ScreenId, string> = {
 // Screens that search engines may index. Account, sign-in, workspace and tracking-token pages are kept out of the index.
 export const publicScreens = new Set<ScreenId>(['home', 'services', 'subscriptions', 'booking', 'yearly-contract', 'coupons', 'tracking', 'partner', 'request-admin-access', 'terms', 'policy', 'about'])
 
-const workspaceRoles: WorkspaceRole[] = ['customer', 'vendor', 'admin', 'dispatcher']
+const workspaceRoles: WorkspaceRole[] = ['customer', 'vendor', 'admin', 'dispatcher', 'super_admin', 'ops', 'finance']
 
 export function isWorkspaceRole(value: string | undefined): value is WorkspaceRole {
   return workspaceRoles.includes(value as WorkspaceRole)
 }
 
 export function workspaceScreen(role: WorkspaceRole): ScreenId {
+  if (role === 'super_admin' || role === 'ops' || role === 'finance') return 'admin-workspace'
   return `${role}-workspace` as ScreenId
 }
 
@@ -48,5 +49,6 @@ export function screenFromPath(pathname: string): ScreenId {
 
 export function roleFromPath(pathname: string): WorkspaceRole | null {
   const role = pathname.match(/^\/workspace\/([a-z]+)\/?$/)?.[1]
+  if (pathname === '/admin' || pathname.startsWith('/admin/')) return 'admin'
   return isWorkspaceRole(role) ? role : null
 }

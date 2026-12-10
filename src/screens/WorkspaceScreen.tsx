@@ -1,4 +1,5 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { useLocation } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { lazyWithRetry } from '../utils/lazyWithRetry'
 import { BarChart3, Bell, CalendarCheck, ChevronDown, CircleDollarSign, ClipboardList, FileText, Gauge, House, LayoutDashboard, LogOut, MapPin, Menu, MessageSquare, PanelLeftClose, PanelLeftOpen, Receipt, Repeat, Settings2, ShieldCheck, Tag, Truck, UserRound, Users, Wallet, X } from 'lucide-react'
@@ -15,6 +16,8 @@ import { workspaceContent as w } from '../content/workspace'
 import { realtimeContent } from '../content/realtime'
 import { useRealtimeNotificationStore } from '../stores/realtimeNotificationStore'
 import { useVendorOrderRequestStore } from '../stores/vendorOrderRequestStore'
+import { useAdminDashboardSummary } from '../hooks/useAdminData'
+import { useRealtimeConnected } from '../stores/realtimeStore'
 const WorkspaceContent = lazyWithRetry(() => import('./WorkspaceContent').then(({ WorkspaceContent: content }) => ({ default: content })))
 const profileMenuEnabled = import.meta.env.VITE_PROFILE_MENU_ENABLED === 'true'
 
@@ -24,8 +27,8 @@ type RoleData = { caption: string; title: string; description: string; nav: NavI
 const adminNavGroups: NavGroup[] = [
   { label: w.navGroups.admin.bookingsDispatch, icon: ClipboardList, keys: ['live', 'bookings', 'notifications', 'complaints', 'alerts'] },
   { label: w.navGroups.admin.peopleFleet, icon: Users, keys: ['admin-users', 'customers', 'drivers', 'fleet', 'vendors'] },
-  { label: w.navGroups.admin.financePromos, icon: Wallet, keys: ['finance', 'coupons'] },
-  { label: w.navGroups.admin.reportsSetup, icon: Settings2, keys: ['reports', 'analytics', 'services', 'system-health', 'whatsapp-templates', 'sms-templates', 'email-templates'] },
+  { label: w.navGroups.admin.financePromos, icon: Wallet, keys: ['finance', 'coupons', 'pricing'] },
+  { label: w.navGroups.admin.reportsSetup, icon: Settings2, keys: ['reports', 'analytics', 'services', 'whatsapp-templates', 'sms-templates', 'email-templates'] },
 ]
 const vendorNavGroups: NavGroup[] = [
   { label: w.navGroups.vendor.ordersSupport, icon: ClipboardList, keys: ['orders', 'complaints', 'notifications'] },
@@ -39,13 +42,21 @@ const dispatcherNavGroups: NavGroup[] = [
 const roleData: Record<WorkspaceRole, RoleData> = {
   customer: { caption: w.roles.customer.caption, title: w.roles.customer.title, description: w.roles.customer.description, nav: [{ label: w.nav.customer.overview, icon: House, key: 'overview' }, { label: w.nav.customer.bookings, icon: ClipboardList, key: 'bookings' }, { label: w.nav.customer.tracking, icon: MapPin, key: 'tracking' }, { label: w.nav.customer.addresses, icon: MapPin, key: 'addresses' }, { label: w.nav.customer.profile, icon: UserRound, key: 'profile' }, { label: w.nav.customer.wallet, icon: Wallet, key: 'wallet' }, { label: w.nav.customer.invoices, icon: Receipt, key: 'invoices' }, { label: w.nav.customer.notifications, icon: Bell, key: 'notifications' }, { label: w.nav.customer.support, icon: Bell, key: 'support' }, { label: w.nav.customer.contracts, icon: Repeat, key: 'contracts' }], metrics: [] },
   vendor: { caption: w.roles.vendor.caption, title: w.roles.vendor.title, description: w.roles.vendor.description, nav: [{ label: w.nav.vendor.overview, icon: LayoutDashboard, key: 'overview' }, { label: w.nav.vendor.orders, icon: ClipboardList, key: 'orders' }, { label: w.nav.vendor.services, icon: Gauge, key: 'services' }, { label: w.nav.vendor.location, icon: MapPin, key: 'location' }, { label: w.nav.vendor.vehicles, icon: Truck, key: 'vehicles' }, { label: w.nav.vendor.drivers, icon: Users, key: 'drivers' }, { label: w.nav.vendor.documents, icon: FileText, key: 'documents' }, { label: w.nav.vendor.attendance, icon: CalendarCheck, key: 'attendance' }, { label: w.nav.vendor.earnings, icon: CircleDollarSign, key: 'earnings' }, { label: w.nav.vendor.complaints, icon: Bell, key: 'complaints' }, { label: w.nav.vendor.notifications, icon: Bell, key: 'notifications' }], metrics: [] },
-  admin: { caption: w.roles.admin.caption, title: w.roles.admin.title, description: w.roles.admin.description, nav: [{ label: w.nav.admin.overview, icon: LayoutDashboard, key: 'overview' }, { label: w.nav.admin.live, icon: MapPin, key: 'live' }, { label: w.nav.admin.bookings, icon: ClipboardList, key: 'bookings' }, { label: w.nav.admin.notifications, icon: Bell, key: 'notifications' }, { label: w.nav.admin.reports, icon: FileText, key: 'reports' }, { label: w.nav.admin.analytics, icon: BarChart3, key: 'analytics' }, { label: w.nav.admin.adminUsers, icon: ShieldCheck, key: 'admin-users' }, { label: w.nav.admin.customers, icon: Users, key: 'customers' }, { label: w.nav.admin.drivers, icon: UserRound, key: 'drivers' }, { label: w.nav.admin.fleet, icon: Truck, key: 'fleet' }, { label: w.nav.admin.vendors, icon: Users, key: 'vendors' }, { label: w.nav.admin.services, icon: Settings2, key: 'services' }, { label: w.nav.admin.finance, icon: Wallet, key: 'finance' }, { label: w.nav.admin.complaints, icon: Bell, key: 'complaints' }, { label: w.nav.admin.alerts, icon: Bell, key: 'alerts' }, { label: w.nav.admin.coupons, icon: Tag, key: 'coupons' }, { label: w.nav.admin.whatsappTemplates, icon: MessageSquare, key: 'whatsapp-templates' }, { label: w.nav.admin.smsTemplates, icon: MessageSquare, key: 'sms-templates' }, { label: w.nav.admin.emailTemplates, icon: MessageSquare, key: 'email-templates' }, { label: w.nav.admin.systemHealth, icon: Settings2, key: 'system-health' }], metrics: [] },
+  admin: { caption: w.roles.admin.caption, title: w.roles.admin.title, description: w.roles.admin.description, nav: [{ label: w.nav.admin.overview, icon: LayoutDashboard, key: 'overview' }, { label: w.nav.admin.live, icon: MapPin, key: 'live' }, { label: w.nav.admin.bookings, icon: ClipboardList, key: 'bookings' }, { label: w.nav.admin.notifications, icon: Bell, key: 'notifications' }, { label: w.nav.admin.reports, icon: FileText, key: 'reports' }, { label: w.nav.admin.analytics, icon: BarChart3, key: 'analytics' }, { label: w.nav.admin.adminUsers, icon: ShieldCheck, key: 'admin-users' }, { label: w.nav.admin.customers, icon: Users, key: 'customers' }, { label: w.nav.admin.drivers, icon: UserRound, key: 'drivers' }, { label: w.nav.admin.fleet, icon: Truck, key: 'fleet' }, { label: w.nav.admin.vendors, icon: Users, key: 'vendors' }, { label: w.nav.admin.services, icon: Settings2, key: 'services' }, { label: w.nav.admin.pricing, icon: CircleDollarSign, key: 'pricing' }, { label: w.nav.admin.finance, icon: Wallet, key: 'finance' }, { label: w.nav.admin.complaints, icon: Bell, key: 'complaints' }, { label: w.nav.admin.alerts, icon: Bell, key: 'alerts' }, { label: w.nav.admin.coupons, icon: Tag, key: 'coupons' }, { label: w.nav.admin.whatsappTemplates, icon: MessageSquare, key: 'whatsapp-templates' }, { label: w.nav.admin.smsTemplates, icon: MessageSquare, key: 'sms-templates' }, { label: w.nav.admin.emailTemplates, icon: MessageSquare, key: 'email-templates' }, { label: w.nav.admin.systemHealth, icon: Settings2, key: 'system-health' }], metrics: [] },
   dispatcher: { caption: w.roles.dispatcher.caption, title: w.roles.dispatcher.title, description: w.roles.dispatcher.description, nav: [{ label: w.nav.dispatcher.overview, icon: LayoutDashboard, key: 'overview' }, { label: w.nav.dispatcher.live, icon: MapPin, key: 'live' }, { label: w.nav.dispatcher.bookings, icon: ClipboardList, key: 'bookings' }, { label: w.nav.dispatcher.reports, icon: FileText, key: 'reports' }, { label: w.nav.dispatcher.alerts, icon: Bell, key: 'alerts' }], metrics: [] },
+  super_admin: { caption: w.roles.admin.caption, title: w.roles.admin.title, description: w.roles.admin.description, nav: [{ label: w.nav.admin.overview, icon: LayoutDashboard, key: 'overview' }, { label: w.nav.admin.live, icon: MapPin, key: 'live' }, { label: w.nav.admin.bookings, icon: ClipboardList, key: 'bookings' }, { label: w.nav.admin.notifications, icon: Bell, key: 'notifications' }, { label: w.nav.admin.reports, icon: FileText, key: 'reports' }, { label: w.nav.admin.analytics, icon: BarChart3, key: 'analytics' }, { label: w.nav.admin.adminUsers, icon: ShieldCheck, key: 'admin-users' }, { label: w.nav.admin.customers, icon: Users, key: 'customers' }, { label: w.nav.admin.drivers, icon: UserRound, key: 'drivers' }, { label: w.nav.admin.fleet, icon: Truck, key: 'fleet' }, { label: w.nav.admin.vendors, icon: Users, key: 'vendors' }, { label: w.nav.admin.services, icon: Settings2, key: 'services' }, { label: w.nav.admin.pricing, icon: CircleDollarSign, key: 'pricing' }, { label: w.nav.admin.finance, icon: Wallet, key: 'finance' }, { label: w.nav.admin.complaints, icon: Bell, key: 'complaints' }, { label: w.nav.admin.alerts, icon: Bell, key: 'alerts' }, { label: w.nav.admin.coupons, icon: Tag, key: 'coupons' }, { label: w.nav.admin.systemHealth, icon: Settings2, key: 'system-health' }], metrics: [] },
+  ops: { caption: w.roles.admin.caption, title: w.roles.admin.title, description: w.roles.admin.description, nav: [{ label: w.nav.admin.overview, icon: LayoutDashboard, key: 'overview' }, { label: w.nav.admin.live, icon: MapPin, key: 'live' }, { label: w.nav.admin.bookings, icon: ClipboardList, key: 'bookings' }, { label: w.nav.admin.vendors, icon: Users, key: 'vendors' }, { label: w.nav.admin.fleet, icon: Truck, key: 'fleet' }, { label: w.nav.admin.customers, icon: Users, key: 'customers' }, { label: w.nav.admin.reports, icon: FileText, key: 'reports' }], metrics: [] },
+  finance: { caption: w.roles.admin.caption, title: w.roles.admin.title, description: w.roles.admin.description, nav: [{ label: w.nav.admin.overview, icon: LayoutDashboard, key: 'overview' }, { label: w.nav.admin.finance, icon: Wallet, key: 'finance' }, { label: w.nav.admin.reports, icon: FileText, key: 'reports' }, { label: w.nav.admin.bookings, icon: ClipboardList, key: 'bookings' }], metrics: [] },
 }
 
 export default function WorkspaceScreen() {
   const { activeRole } = useAppNavigation()
+  const { pathname } = useLocation()
   const { navigate } = useAppNavigation()
+  const isAdminConsole = activeRole === 'admin' || activeRole === 'super_admin' || activeRole === 'ops' || activeRole === 'finance'
+  const isFullAdminRole = activeRole === 'admin' || activeRole === 'super_admin'
+  const adminSummaryQuery = useAdminDashboardSummary(isFullAdminRole)
+  const realtimeConnected = useRealtimeConnected()
   useVendorOfflineSync(activeRole === 'vendor')
   const user = useAuthStore((state) => state.user)
   const profilePhotoQuery = useQuery({
@@ -62,7 +73,18 @@ export default function WorkspaceScreen() {
     (item.key !== 'wallet' || activeRole !== 'customer' || walletEnabled)
       && (item.key !== 'profile' || profileMenuEnabled),
   )
-  const [activeItem, setActiveItem] = useState(() => (activeRole === 'vendor' && useVendorOrderRequestStore.getState().request ? 'orders' : 'overview'))
+  const initialAdminItem = pathname.startsWith('/admin/tracking') ? 'live'
+    : pathname.startsWith('/admin/orders') ? 'bookings'
+    : pathname.startsWith('/admin/vendors') ? 'vendors'
+    : pathname.startsWith('/admin/fleet') ? 'fleet'
+    : pathname.startsWith('/admin/payments') ? 'finance'
+    : pathname.startsWith('/admin/pricing') ? 'pricing'
+    : pathname.startsWith('/admin/coupons') ? 'coupons'
+    : pathname.startsWith('/admin/customers') ? 'customers'
+    : pathname.startsWith('/admin/reports') ? 'reports'
+    : pathname.startsWith('/admin/settings') ? 'system-health'
+    : 'overview'
+  const [activeItem, setActiveItem] = useState(() => (activeRole === 'vendor' && useVendorOrderRequestStore.getState().request ? 'orders' : pathname.startsWith('/admin/') ? initialAdminItem : 'overview'))
   const visibleActiveItem = activeRole === 'customer' && activeItem === 'wallet' && !walletEnabled
     ? 'overview'
     : activeItem
@@ -71,11 +93,12 @@ export default function WorkspaceScreen() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
   const [failedProfilePhotoUrl, setFailedProfilePhotoUrl] = useState<string | null>(null)
-  const [expandedAdminGroups, setExpandedAdminGroups] = useState<Set<string>>(() => new Set())
+  const initialAdminGroup = adminNavGroups.find((group) => group.keys.includes(initialAdminItem))
+  const [expandedAdminGroups, setExpandedAdminGroups] = useState<Set<string>>(() => new Set(initialAdminGroup ? [initialAdminGroup.label] : []))
   const [notices, setNotices] = useState<Array<{ id: number; message: string }>>([])
   const noticeTimers = useRef(new Map<number, number>())
   const displayName = user?.name ?? (activeRole === 'admin' ? w.shell.displayName.admin : activeRole === 'dispatcher' ? w.shell.displayName.dispatcher : activeRole === 'vendor' ? w.shell.displayName.vendor : w.shell.displayName.customer)
-  const navigationGroups = activeRole === 'admin' ? adminNavGroups : activeRole === 'vendor' ? vendorNavGroups : dispatcherNavGroups
+  const navigationGroups = isAdminConsole ? adminNavGroups : activeRole === 'vendor' ? vendorNavGroups : dispatcherNavGroups
   const clearNoticeTimers = useCallback(() => {
     noticeTimers.current.forEach((timer) => window.clearTimeout(timer))
     noticeTimers.current.clear()
@@ -104,7 +127,17 @@ export default function WorkspaceScreen() {
     navigate('home')
   }
   const showWorkspaceOverview = useCallback(() => navigate('home'), [navigate])
-  const renderNavItem = ({ label, icon: Icon, key }: NavItem) => <button className={visibleActiveItem === key ? 'is-active' : ''} aria-current={visibleActiveItem === key ? 'page' : undefined} key={key} onClick={() => key === 'profile' ? setProfileOpen(true) : selectItem(key)} title={sidebarCollapsed ? label : undefined}><Icon size={16} /><span>{label}</span>{key === 'notifications' && unreadRealtime > 0 && <span className="nav-unread-badge" aria-label={realtimeContent.unreadLabel(unreadRealtime)}>{unreadRealtime}</span>}</button>
+  const renderNavItem = ({ label, icon: Icon, key }: NavItem) => {
+    const count = key === 'bookings'
+      ? adminSummaryQuery.data?.activeOrdersByStatus.pending_vendor
+      : key === 'vendors' ? adminSummaryQuery.data?.pendingPartnerApplications : undefined
+    const countLabel = key === 'bookings' ? 'unassigned orders' : 'pending applications'
+    return <button className={visibleActiveItem === key ? 'is-active' : ''} aria-current={visibleActiveItem === key ? 'page' : undefined} key={key} onClick={() => key === 'profile' ? setProfileOpen(true) : selectItem(key)} title={sidebarCollapsed ? label : undefined}>
+      <Icon size={16} /><span>{label}</span>
+      {count !== undefined && count > 0 && <span className="nav-count-badge" aria-label={`${count} ${countLabel}`}>{count}</span>}
+      {key === 'notifications' && unreadRealtime > 0 && <span className="nav-unread-badge" aria-label={realtimeContent.unreadLabel(unreadRealtime)}>{unreadRealtime}</span>}
+    </button>
+  }
   const renderNavGroups = (groups: NavGroup[]) => <>
     {navItems.filter((item) => item.key === 'overview').map(renderNavItem)}
     {groups.map((group) => {
@@ -124,11 +157,22 @@ export default function WorkspaceScreen() {
   return <section className={`workspace-app workspace-app-${activeRole} ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
     <aside className={`workspace-sidebar-new ${sidebarOpen ? 'is-open' : ''}`}>
       <div className="sidebar-brand"><button className="brand" onClick={showWorkspaceOverview} aria-label={w.shell.homeAria}><img className="brand-wordmark workspace-wordmark" src="/urban-tanker-wordmark-white.webp" width={380} height={59} decoding="async" alt={w.shell.brandAlt} /></button><button className="sidebar-collapse-toggle" onClick={() => setSidebarCollapsed(!sidebarCollapsed)} aria-label={sidebarCollapsed ? w.shell.expandSidebar : w.shell.collapseSidebar} title={sidebarCollapsed ? w.shell.expandSidebar : w.shell.collapseSidebar}>{sidebarCollapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}</button><button className="sidebar-close" onClick={() => setSidebarOpen(false)} aria-label={w.shell.closeSidebar}><X size={17} /></button></div>
-      <p className="workspace-caption-new">{data.caption}</p>
-      <nav className="workspace-nav-new" aria-label={w.shell.workspacePagesAria(activeRole)}>
-        {activeRole === 'admin' || activeRole === 'vendor' || activeRole === 'dispatcher'
+      <p className={`workspace-caption-new${isAdminConsole ? ' admin-console-label' : ''}`}>{isAdminConsole ? w.shell.adminConsole : data.caption}</p>
+      <nav className={`workspace-nav-new${isAdminConsole ? ' workspace-nav-admin' : ''}`} aria-label={w.shell.workspacePagesAria(activeRole)}>
+        {isAdminConsole
           ? renderNavGroups(navigationGroups)
           : navItems.map(renderNavItem)}
+        {isAdminConsole && <div className="workspace-admin-bottom">
+          {navItems.some((item) => item.key === 'system-health') && <div className="workspace-admin-settings">{renderNavItem({ label: w.nav.admin.settings, icon: Settings2, key: 'system-health' })}</div>}
+          <div className={`workspace-live-status${realtimeConnected ? ' is-connected' : ''}`} role="status" aria-label={`${w.shell.liveStatus.label}: ${realtimeConnected ? w.shell.liveStatus.connected : w.shell.liveStatus.connecting}`}>
+            <span className="workspace-live-status-dot" aria-hidden="true" />
+            <div className="workspace-live-status-copy">
+              <small>{w.shell.liveStatus.label}</small>
+              <strong>{realtimeConnected ? w.shell.liveStatus.connected : w.shell.liveStatus.connecting}</strong>
+              <span>{realtimeConnected ? w.shell.liveStatus.connectedDescription : w.shell.liveStatus.connectingDescription}</span>
+            </div>
+          </div>
+        </div>}
       </nav>
       <p className="workspace-caption-new sidebar-footer-label">{w.shell.footerLabel}</p>
     </aside>

@@ -162,17 +162,17 @@ describe('quoteServices', () => {
   })
   it('prices a flat coupon and returns the coupon id', async () => {
     seed({ service_catalog: { data: [waterTanker] }, coupons: { data: { id: 'c1', discount_type: 'flat', discount_value: 100, valid_until: null } } })
-    await expect(quoteServices([{ serviceId: 'water_tanker' }], 'save100', 'customer-1')).resolves.toEqual({ subtotalPaise: 250000, gstPaise: 45000, gstRate: 0.18, discountPaise: 10000, totalPaise: 285000, couponId: 'c1' })
+    await expect(quoteServices([{ serviceId: 'water_tanker' }], 'save100', 'customer-1')).resolves.toMatchObject({ subtotalPaise: 250000, serviceFeePaise: 10000, gstPaise: 45000, gstRate: 0.18, discountPaise: 10000, totalPaise: 295000, couponId: 'c1' })
   })
   it('charges no GST when the customer has an active subscription or membership', async () => {
     seed({ service_catalog: { data: [waterTanker] }, subscriptions: { data: { id: 's1' } } })
-    await expect(quoteServices([{ serviceId: 'water_tanker' }], undefined, 'customer-1')).resolves.toEqual({ subtotalPaise: 250000, gstPaise: 0, gstRate: 0, discountPaise: 0, totalPaise: 250000, couponId: undefined })
+    await expect(quoteServices([{ serviceId: 'water_tanker' }], undefined, 'customer-1')).resolves.toMatchObject({ subtotalPaise: 250000, serviceFeePaise: 10000, gstPaise: 0, gstRate: 0, discountPaise: 0, totalPaise: 260000, couponId: undefined })
     seed({ service_catalog: { data: [waterTanker] }, customer_memberships: { data: { id: 'm1' } } })
-    await expect(quoteServices([{ serviceId: 'water_tanker' }], undefined, 'customer-1')).resolves.toMatchObject({ gstPaise: 0, gstRate: 0, totalPaise: 250000 })
+    await expect(quoteServices([{ serviceId: 'water_tanker' }], undefined, 'customer-1')).resolves.toMatchObject({ gstPaise: 0, gstRate: 0, totalPaise: 260000 })
   })
   it('keeps GST for guests even when the tables have active plans', async () => {
     seed({ service_catalog: { data: [waterTanker] }, subscriptions: { data: { id: 's1' } } })
-    await expect(quoteServices([{ serviceId: 'water_tanker' }])).resolves.toMatchObject({ gstPaise: 45000, gstRate: 0.18 })
+    await expect(quoteServices([{ serviceId: 'water_tanker' }])).resolves.toMatchObject({ gstPaise: 46800, gstRate: 0.18 })
   })
   it('applies GST to the combined subtotal of all selected services', async () => {
     seed({ service_catalog: { data: [
@@ -184,9 +184,31 @@ describe('quoteServices', () => {
       { serviceId: 'tank_cleaning' },
     ])).resolves.toMatchObject({
       subtotalPaise: 430000,
-      gstPaise: 77400,
+      gstPaise: 79200,
       gstRate: 0.18,
-      totalPaise: 507400,
+      totalPaise: 519200,
+    })
+  })
+  it('charges the ₹100 service fee and GST after discount', async () => {
+    seed({ service_catalog: { data: [{ code: 'water_tanker', base_price_paise: 145000, config: {} }] } })
+    await expect(quoteServices([{ serviceId: 'water_tanker' }])).resolves.toMatchObject({
+      subtotalPaise: 145000,
+      serviceFeePaise: 10000,
+      gstPaise: 27900,
+      totalPaise: 182900,
+    })
+  })
+  it('calculates TANKER10 as a ₹145 coupon followed by GST', async () => {
+    seed({
+      service_catalog: { data: [{ code: 'water_tanker', base_price_paise: 145000, config: {} }] },
+      coupons: { data: { id: 'c1', discount_type: 'percentage', discount_value: 10, valid_until: null } },
+    })
+    await expect(quoteServices([{ serviceId: 'water_tanker' }], 'TANKER10')).resolves.toMatchObject({
+      subtotalPaise: 145000,
+      discountPaise: 14500,
+      gstPaise: 25300,
+      totalPaise: 165800,
+      couponId: 'c1',
     })
   })
   it('allocates the quoted total across services without losing paise', async () => {
@@ -218,7 +240,7 @@ describe('quoteServices', () => {
       ['Water tanker · 5000 litres', 2],
       ['Tank cleaning', 3],
     ])
-    expect(lines.reduce((sum, line) => sum + line.subtotalPaise, 0)).toBe(quote.subtotalPaise)
+    expect(lines.reduce((sum, line) => sum + line.subtotalPaise, 0)).toBe(quote.subtotalPaise + (quote.serviceFeePaise ?? 0) + (quote.priorityFeePaise ?? 0))
     expect(lines.reduce((sum, line) => sum + line.taxPaise, 0)).toBe(quote.gstPaise)
     expect(lines.reduce((sum, line) => sum + line.discountPaise, 0)).toBe(quote.discountPaise)
     expect(lines.reduce((sum, line) => sum + line.totalPaise, 0)).toBe(quote.totalPaise)

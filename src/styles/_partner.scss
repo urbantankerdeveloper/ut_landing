@@ -1,35 +1,35 @@
 @use '../theme/colors';
 
-.partner-screen { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(300px, .7fr); grid-template-areas: "hero hero" "form aside"; align-content: start; column-gap: 28px; min-height: 100vh; padding: 0 max(28px, calc((100% - 1240px) / 2 + 28px)) 80px; background: colors.$paper; color: colors.$ink; }
-.partner-hero { display: grid; grid-area: hero; grid-template-columns: 1fr 1fr; gap: 48px; align-items: end; max-width: none; padding: 78px 0 68px; margin: 0; background: radial-gradient(circle at 88% 20%, colors.$teal-50, transparent 42%); }
-.partner-hero h1 { max-width: 720px; margin: 0 0 22px; font-size: clamp(50px, 6vw, 84px); line-height: .98; letter-spacing: -4px; }
-.partner-hero h1 em { color: colors.$teal-400; font-style: normal; }
+.partner-screen { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(300px, .7fr); grid-template-areas: "hero hero" "form aside"; align-content: start; column-gap: 24px; min-height: 100vh; padding: 0 max(28px, calc((100% - 1240px) / 2 + 28px)) 80px; background: colors.$paper; color: colors.$ink; }
+.partner-hero { display: grid; grid-area: hero; grid-template-columns: 1fr 1fr; gap: 40px; align-items: end; max-width: none; padding: 58px 0 38px; margin: 0; }
+.partner-hero h1 { max-width: 720px; margin: 0 0 18px; font-size: clamp(42px, 4.5vw, 58px); line-height: 1.06; letter-spacing: -2.5px; }
+.partner-hero h1 em { color: colors.$ink; font-style: normal; }
 .partner-hero > div:first-child > p:last-child { max-width: 680px; color: colors.$muted; font-size: 17px; }
-.partner-hero-stats { display: grid; grid-template-columns: repeat(3, 1fr); overflow: hidden; background: colors.$white; border: 1px solid colors.$line; border-radius: 24px; box-shadow: 0 15px 35px rgba(colors.$ink, .08); }
+.partner-hero-stats { display: grid; grid-template-columns: repeat(3, 1fr); overflow: hidden; background: colors.$white; border: 1px solid colors.$line; border-radius: 16px; box-shadow: 0 3px 12px rgba(colors.$ink, .06); }
 .partner-hero-stats span { display: grid; gap: 5px; place-items: center; padding: 27px 12px; text-align: center; border-right: 1px solid colors.$line; }
 .partner-hero-stats span:last-child { border-right: 0; }
-.partner-hero-stats b { color: colors.$aqua; font-size: 16px; }
+.partner-hero-stats b { color: colors.$ink; font-size: 16px; }
 .partner-hero-stats small { color: colors.$muted; font-size: 10px; }
-.partner-application { grid-area: form; align-self: start; overflow: hidden; background: colors.$white; border-radius: 26px; box-shadow: 0 18px 45px rgba(colors.$ink, .09); }
-.partner-form-intro { display: flex; align-items: end; justify-content: space-between; gap: 22px; padding: 34px 36px; color: colors.$white; background: colors.$teal-900; }
-.partner-form-intro h2 { margin: 0 0 8px; color: colors.$white; font-size: 30px; }
-.partner-form-intro p:not(.eyebrow) { margin: 0; color: colors.$teal-100; font-size: 12px; }.partner-form-intro .eyebrow { color: colors.$teal-200; }
-.partner-form-intro > span { padding: 10px 14px; color: colors.$teal-100; border: 1px solid colors.$teal-100; border-radius: 20px; font-size: 10px; white-space: nowrap; }
-.partner-form-section { padding: 38px 36px; border-bottom: 1px solid colors.$line; }
+.partner-application { grid-area: form; align-self: start; overflow: hidden; background: colors.$white; border: 1px solid colors.$line; border-radius: 16px; box-shadow: 0 3px 12px rgba(colors.$ink, .06); }
+.partner-form-intro { display: flex; align-items: center; justify-content: space-between; gap: 22px; padding: 28px 30px; color: colors.$ink; background: colors.$white; border-bottom: 1px solid colors.$line; }
+.partner-form-intro h2 { margin: 0 0 8px; color: colors.$ink; font-size: 26px; }
+.partner-form-intro p:not(.eyebrow) { margin: 0; color: colors.$muted; font-size: 12px; }.partner-form-intro .eyebrow { color: colors.$aqua-dark; }
+.partner-form-intro > span { padding: 8px 12px; color: colors.$ink; background: colors.$teal-50; border: 0; border-radius: 999px; font-size: 10px; white-space: nowrap; }
+.partner-form-section { padding: 30px; border-bottom: 1px solid colors.$line; }
 .partner-step { display: flex; gap: 16px; align-items: center; margin-bottom: 26px; }
-.partner-step i { display: grid; width: 48px; height: 48px; flex: 0 0 48px; place-items: center; color: colors.$teal-400; background: colors.$teal-50; border-radius: 15px; font-style: normal; font-weight: 800; }
+.partner-step i { display: grid; width: 44px; height: 44px; flex: 0 0 44px; place-items: center; color: colors.$ink; background: colors.$teal-50; border-radius: 12px; font-style: normal; font-weight: 800; }
 .partner-step h3 { margin: 0 0 4px; font-size: 20px; }
 .partner-step p { margin: 0; color: colors.$muted; font-size: 12px; }
 .partner-field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px 18px; }
 .partner-field { display: grid; gap: 8px; margin-bottom: 18px; color: colors.$ink; font-size: 12px; font-weight: 800; }
-.partner-field input, .partner-field select, .partner-field textarea { padding: 14px; background: colors.$white; border: 1px solid colors.$teal-100; border-radius: 13px; }
-.partner-field input:focus, .partner-field select:focus, .partner-field textarea:focus { border-color: colors.$teal-400; box-shadow: 0 0 0 3px colors.$teal-50; }
+.partner-field input, .partner-field select, .partner-field textarea { padding: 12px; background: colors.$white; border: 1px solid colors.$line; border-radius: 9px; }
+.partner-field input:focus, .partner-field select:focus, .partner-field textarea:focus { border-color: colors.$ink; box-shadow: 0 0 0 3px rgba(colors.$mint, .5); }
 .partner-field small { color: colors.$muted; font-size: 10px; font-weight: 500; }
 .partner-vehicle-list { display: grid; gap: 16px; }
 .partner-vehicle-list-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .partner-vehicle-list-heading p { margin: 0; color: colors.$muted; font-size: 12px; }
 .partner-vehicle-list-heading .button, .partner-vehicle-remove { display: inline-flex; align-items: center; gap: 7px; }
-.partner-vehicle-card { position: relative; min-width: 0; padding: 20px; border: 1px solid colors.$line; border-radius: 16px; }
+.partner-vehicle-card { position: relative; min-width: 0; padding: 20px; border: 1px solid colors.$line; border-radius: 12px; }
 .partner-vehicle-card legend { padding: 0 8px; color: colors.$ink; font-size: 13px; font-weight: 800; }
 .partner-vehicle-remove { position: absolute; top: 8px; right: 10px; min-height: 34px; }
 .partner-otp-actions { display: flex; flex-wrap: wrap; gap: 12px; }
@@ -37,8 +37,8 @@
 .partner-phone-verified span { display: inline-flex; align-items: center; gap: 8px; }
 .partner-services { padding: 0; margin: 0; border: 0; }
 .service-choice-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.service-choice { display: flex; gap: 10px; align-items: center; min-height: 56px; padding: 14px 16px; color: colors.$ink; border: 1px solid colors.$line; border-radius: 14px; cursor: pointer; font-size: 12px; font-weight: 800; }
-.service-choice:hover, .service-choice.is-selected { color: colors.$aqua; background: colors.$teal-50; border-color: colors.$teal-400; }
+.service-choice { display: flex; gap: 10px; align-items: center; min-height: 54px; padding: 12px 14px; color: colors.$ink; background: colors.$white; border: 1px solid colors.$line; border-radius: 10px; cursor: pointer; font-size: 12px; font-weight: 800; }
+.service-choice:hover, .service-choice.is-selected { color: colors.$ink; background: colors.$teal-50; border-color: colors.$ink; }
 .service-choice input { position: absolute; opacity: 0; pointer-events: none; }
 .service-choice span { display: inline-flex; gap: 7px; align-items: center; }
 .service-choice-dot { width: 10px; height: 10px; border: 1px solid colors.$aqua; border-radius: 50%; }
@@ -49,18 +49,18 @@
 .partner-message, .partner-error { margin: 18px 36px 0; font-size: 12px; }
 .partner-message { color: colors.$teal-700; }
 .partner-error { color: colors.$coral-strong; }
-.partner-side-card { grid-area: aside; position: -webkit-sticky; position: sticky; top: 88px; z-index: 2; align-self: start; height: max-content; padding: clamp(24px, 2.2vw, 32px); color: colors.$white; background: linear-gradient(145deg, colors.$teal-900, colors.$aqua-dark); border-radius: 26px; box-shadow: 0 18px 45px rgba(colors.$ink, .14); }
-.partner-side-card h2 { max-width: 300px; margin: 0 0 20px; color: colors.$white; font-size: clamp(29px, 2.2vw, 32px); line-height: 1.05; }
+.partner-side-card { grid-area: aside; position: -webkit-sticky; position: sticky; top: 88px; z-index: 2; align-self: start; height: max-content; padding: 24px; color: colors.$ink; background: colors.$white; border: 1px solid colors.$line; border-radius: 16px; box-shadow: 0 3px 12px rgba(colors.$ink, .06); }
+.partner-side-card h2 { max-width: 300px; margin: 0 0 20px; color: colors.$ink; font-size: clamp(25px, 2vw, 29px); line-height: 1.12; }
 .partner-side-card ol { display: grid; gap: 16px; padding: 0; margin: 0; list-style: none; }
 .partner-side-card li { display: flex; gap: 14px; align-items: start; }
-.partner-side-card li > span { display: grid; width: 36px; height: 36px; flex: 0 0 36px; place-items: center; background: rgba(colors.$teal-100, .18); border-radius: 12px; font-weight: 800; }
+.partner-side-card li > span { display: grid; width: 34px; height: 34px; flex: 0 0 34px; place-items: center; color: colors.$ink; background: colors.$teal-50; border-radius: 10px; font-weight: 800; }
 .partner-side-card li div { display: grid; gap: 4px; }
 .partner-side-card li b { font-size: 14px; }
-.partner-side-card li small { color: colors.$teal-100; font-size: 10px; line-height: 1.45; }
-.partner-help { padding: 18px; margin-top: 22px; background: rgba(colors.$teal-100, .16); border-radius: 16px; }
+.partner-side-card li small { color: colors.$muted; font-size: 10px; line-height: 1.45; }
+.partner-help { padding: 16px; margin-top: 22px; background: colors.$teal-50; border-radius: 12px; }
 .partner-help b { font-size: 17px; }
-.partner-help p { color: colors.$teal-100; font-size: 11px; }
-.partner-help .button { color: colors.$teal-900; background: colors.$white; border-color: colors.$white; }
+.partner-help p { color: colors.$muted; font-size: 11px; }
+.partner-help .button { color: colors.$white; background: colors.$ink; border-color: colors.$ink; }
 @media (min-width: 901px) and (max-height: 760px) {
   .partner-side-card { padding: 18px 22px; }
   .partner-side-card h2 { margin-bottom: 12px; font-size: 27px; }
@@ -85,11 +85,11 @@
 .partner-wizard-indicator button:focus-visible,
 .partner-step-navigation button:focus-visible,
 .partner-wizard-review-heading button:focus-visible { outline: 3px solid colors.$aqua; outline-offset: 2px; }
-.partner-step-navigation { position: sticky; bottom: 0; z-index: 18; display: flex; align-items: center; gap: 12px; padding: 10px 20px max(10px, env(safe-area-inset-bottom)); border-top: 1px solid colors.$line; background: rgba(colors.$white, .97); box-shadow: 0 -8px 22px rgba(colors.$ink, .08); }
+.partner-step-navigation { position: sticky; bottom: 0; z-index: 18; display: flex; align-items: center; gap: 12px; padding: 10px 20px max(10px, env(safe-area-inset-bottom)); border-top: 1px solid colors.$line; background: rgba(colors.$white, .97); box-shadow: 0 -4px 12px rgba(colors.$ink, .06); }
 .partner-step-navigation > span { flex: 1; }
 .partner-step-navigation button { min-width: 120px; min-height: 48px; }
 .partner-step-navigation .partner-step-submit { margin: 0; }
-.partner-wizard-review { padding: 12px; margin: 10px 0; border: 1px solid colors.$line; border-radius: 10px; background: colors.$white; }
+.partner-wizard-review { padding: 12px; margin: 10px 0; border: 1px solid colors.$line; border-radius: 10px; background: colors.$paper; }
 .partner-wizard-review p { margin: 5px 0; color: colors.$muted; font-size: 11px; overflow-wrap: anywhere; }
 .partner-wizard-review-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .partner-wizard-review-heading h3 { margin: 0; font-size: 14px; }
@@ -99,3 +99,5 @@
   .partner-wizard-indicator button { font-size: 8px; }
   .partner-step-navigation { padding-right: 14px; padding-left: 14px; }
 }
+.partner-screen .button-primary { color: colors.$white; background: colors.$ink; border-color: colors.$ink; }
+.partner-screen .button-primary:hover { background: colors.$teal-900; border-color: colors.$teal-900; }

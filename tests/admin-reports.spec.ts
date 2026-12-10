@@ -56,6 +56,23 @@ test('admin vendor reports export the filtered result as CSV, Excel, and PDF', a
         }),
       })
     }
+    if (url.pathname.endsWith('/admin/dashboard-summary')) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          activeOrdersByStatus: {},
+          todayRevenuePaise: 0,
+          pendingPartnerApplications: 0,
+          onlineVendors: 0,
+          activeDrivers: 0,
+          openOrderAlerts: 0,
+          failedPayments: 0,
+          stuckOrders: 0,
+          generatedAt: '2026-11-18T00:00:00.000Z',
+        }),
+      })
+    }
     if (url.pathname.endsWith('/admin/orders')) {
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ rows: [] }) })
     }
@@ -124,4 +141,76 @@ test('admin vendor reports export the filtered result as CSV, Excel, and PDF', a
   const pdfPath = await pdfDownload.path()
   if (!pdfPath) throw new Error('PDF download did not produce a file')
   expect((await readFile(pdfPath)).subarray(0, 4).toString()).toBe('%PDF')
+})
+
+test('admin sidebar shows live counts, Settings, and collapse controls', async ({ page }) => {
+  await page.route('**/*', async route => {
+    const url = new URL(route.request().url())
+    if (url.pathname.endsWith('/auth/login')) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          accessToken: 'admin-test-token',
+          user: { username: 'admin@test.example', name: 'Test Admin', role: 'admin' },
+        }),
+      })
+    }
+    if (url.pathname.endsWith('/config/flags')) {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(flags) })
+    }
+    if (url.pathname.endsWith('/admin/dashboard-summary')) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          activeOrdersByStatus: { pending_vendor: 3 },
+          todayRevenuePaise: 0,
+          pendingPartnerApplications: 2,
+          onlineVendors: 0,
+          activeDrivers: 0,
+          openOrderAlerts: 0,
+          failedPayments: 0,
+          stuckOrders: 0,
+          generatedAt: '2026-11-18T00:00:00.000Z',
+        }),
+      })
+    }
+    if (url.pathname.endsWith('/admin/system/health')) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ ok: true, migrations: [], configuration: {}, checkedAt: '2026-11-18T00:00:00.000Z' }),
+      })
+    }
+    if (url.pathname.startsWith('/api/') || url.port === '8080') {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: '[]' })
+    }
+    return route.continue()
+  })
+
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Log in' }).click()
+  await page.getByLabel('Username or email').fill('admin@test.example')
+  await page.locator('#login-password').fill('admin-password')
+  await page.getByRole('button', { name: /^Log in$/ }).last().click()
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
+  await page.getByRole('banner').getByRole('button', { name: 'My account', exact: true }).click()
+
+  const sidebar = page.locator('.workspace-sidebar-new')
+  const navigation = sidebar.locator('.workspace-nav-new')
+  await expect(sidebar.getByText('ADMIN CONSOLE')).toBeVisible()
+  await expect(sidebar.getByRole('status')).toHaveAttribute('aria-label', 'LIVE STATUS: Connecting')
+
+  await navigation.getByRole('button', { name: 'Bookings & dispatch' }).click()
+  await expect(navigation.getByRole('button', { name: 'Orders 3' })).toBeVisible()
+  await navigation.getByRole('button', { name: 'People & fleet' }).click()
+  await expect(navigation.getByRole('button', { name: 'Vendors 2' })).toBeVisible()
+
+  await navigation.getByRole('button', { name: 'Settings' }).click()
+  await expect(navigation.getByRole('button', { name: 'Settings' })).toHaveAttribute('aria-current', 'page')
+  await sidebar.getByRole('button', { name: 'Collapse sidebar' }).click()
+  await expect(page.locator('.workspace-app')).toHaveClass(/sidebar-collapsed/)
+  await sidebar.getByRole('button', { name: 'Expand sidebar' }).click()
+  await expect(page.locator('.workspace-app')).not.toHaveClass(/sidebar-collapsed/)
 })

@@ -20,7 +20,7 @@ type AuthState = {
 }
 
 function isWorkspaceRole(value: unknown): value is WorkspaceRole {
-  return value === 'customer' || value === 'vendor' || value === 'admin' || value === 'dispatcher'
+  return value === 'customer' || value === 'vendor' || value === 'admin' || value === 'dispatcher' || value === 'super_admin' || value === 'ops' || value === 'finance'
 }
 
 function migratePersistedAuth(value: unknown): PersistedAuthState {

@@ -6,6 +6,8 @@ import { allocateServiceAmountsPaise, assertPayableAmount, istToday, isServiceIn
 export const TEST_PRICING_PER_SERVICE_PAISE = 100
 export const GST_PERCENTAGE = config.TEST_PRICING_ENABLED ? 0 : config.APPLIED_GST_PERCENTAGE
 export const GST_RATE = GST_PERCENTAGE / 100
+export const SERVICE_FEE_PAISE = 10_000
+export const PRIORITY_FEE_PER_UNIT_PAISE = 25_000
 // Null when test pricing is off, so clients only override their estimates when it is on.
 export function testPricingPerServicePaise() {
   return config.TEST_PRICING_ENABLED ? TEST_PRICING_PER_SERVICE_PAISE : null
@@ -13,6 +15,8 @@ export function testPricingPerServicePaise() {
 
 type ServiceQuote = {
   subtotalPaise: number
+  serviceFeePaise?: number
+  priorityFeePaise?: number
   gstPaise: number
   gstRate: number
   discountPaise: number
@@ -86,7 +90,14 @@ export async function customerHasGstWaiver(customerId: string) {
   return Boolean(subscription.data || membership.data)
 }
 
-export async function quoteServices(items: PriceableServiceItem[], couponCode?: string, customerId?: string, includeServiceAmounts = false, includeInvoiceLineItems = false): Promise<ServiceQuote> {
+export async function quoteServices(
+  items: PriceableServiceItem[],
+  couponCode?: string,
+  customerId?: string,
+  includeServiceAmounts = false,
+  includeInvoiceLineItems = false,
+  priorityUnits = 0,
+): Promise<ServiceQuote> {
   const serviceItems = items.map((item) => typeof item === 'string' ? { serviceId: item } : item)
   const codes = serviceItems.map((item) => item.serviceId.trim()).filter(Boolean)
   const { data: services, error: servicesError } = await supabase.from('service_catalog').select('code,name,base_price_paise,config').in('code', codes).eq('is_active', true)
@@ -95,6 +106,9 @@ export async function quoteServices(items: PriceableServiceItem[], couponCode?: 
   const activeServices = (services ?? []).filter((service) => isServiceInEffectiveWindow(service.config, today))
   if (activeServices.length !== new Set(codes).size) throw new PricingError('One or more selected services are unavailable')
   const subtotalPaise = sumServiceItemPrices(serviceItems, activeServices)
+  const safePriorityUnits = Number.isInteger(priorityUnits) && priorityUnits >= 0 ? priorityUnits : 0
+  const priorityFeePaise = safePriorityUnits * PRIORITY_FEE_PER_UNIT_PAISE
+  const taxableBasePaise = subtotalPaise + priorityFeePaise + SERVICE_FEE_PAISE
   if (config.TEST_PRICING_ENABLED) {
     const testSubtotalPaise = TEST_PRICING_PER_SERVICE_PAISE * serviceItems.length
     const quote = { subtotalPaise: testSubtotalPaise, gstPaise: 0, gstRate: 0, discountPaise: 0, totalPaise: testSubtotalPaise, couponId: undefined }
@@ -115,7 +129,6 @@ export async function quoteServices(items: PriceableServiceItem[], couponCode?: 
   }
   const gstWaived = customerId ? await customerHasGstWaiver(customerId) : false
   const appliedGstRate = gstWaived ? 0 : GST_RATE
-  const gstPaise = Math.round(subtotalPaise * appliedGstRate)
   let discountPaise = 0
   let couponId: string | undefined
   if (couponCode?.trim()) {
@@ -130,12 +143,31 @@ export async function quoteServices(items: PriceableServiceItem[], couponCode?: 
     couponId = coupon.id
     const value = Number(coupon.discount_value)
     discountPaise = coupon.discount_type === 'percentage' ? Math.round(subtotalPaise * value / 100) : Math.round(value * 100)
-    discountPaise = Math.min(Math.max(discountPaise, 0), subtotalPaise + gstPaise)
+    discountPaise = Math.min(Math.max(discountPaise, 0), taxableBasePaise)
   }
-  const totalPaise = assertPayableAmount(Math.max(0, subtotalPaise + gstPaise - discountPaise))
-  const quote = { subtotalPaise, gstPaise, gstRate: appliedGstRate, discountPaise, totalPaise, couponId }
+  const gstTaxableBasePaise = Math.max(0, taxableBasePaise - discountPaise)
+  const gstRupees = Math.round((gstTaxableBasePaise / 100) * appliedGstRate)
+  const gstPaise = gstRupees * 100
+  const totalPaise = assertPayableAmount(gstTaxableBasePaise + gstPaise)
+  const quote = {
+    subtotalPaise,
+    serviceFeePaise: SERVICE_FEE_PAISE,
+    priorityFeePaise,
+    gstPaise,
+    gstRate: appliedGstRate,
+    discountPaise,
+    totalPaise,
+    couponId,
+  }
   const itemSubtotals = includeServiceAmounts || includeInvoiceLineItems
     ? serviceItemPrices(serviceItems, activeServices)
+    : []
+  const invoiceSubtotals = itemSubtotals.length
+    ? (() => {
+      const adjusted = [...itemSubtotals]
+      adjusted[adjusted.length - 1] = adjusted[adjusted.length - 1]! + priorityFeePaise + SERVICE_FEE_PAISE
+      return adjusted
+    })()
     : []
   return {
     ...quote,
@@ -147,7 +179,7 @@ export async function quoteServices(items: PriceableServiceItem[], couponCode?: 
         gstPaise,
         appliedGstRate,
         discountPaise,
-        itemSubtotals,
+        invoiceSubtotals,
       ),
     } : {}),
   }

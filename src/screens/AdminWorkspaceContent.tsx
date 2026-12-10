@@ -46,7 +46,7 @@ export function AdminWorkspaceContent({ item, onNotice }: Props) {
   if (item === 'sms-templates') return <AdminSmsTemplatesScreen onNotice={onNotice} />
   if (item === 'email-templates') return <AdminEmailTemplatesScreen onNotice={onNotice} />
   if (item === 'bookings' && !demoDataEnabled) return <AdminBookingOperationsScreen onNotice={onNotice} />
-  if (item === 'pricing' && !demoDataEnabled) return <AdminPricingScreen onNotice={onNotice} />
+  if (item === 'pricing') return <AdminPricingScreen onNotice={onNotice} />
   if (['subscriptions', 'contracts', 'enquiries'].includes(item) && !demoDataEnabled) return <AdminProgramsScreen kind={item as 'subscriptions' | 'contracts' | 'enquiries'} onNotice={onNotice} />
   if (item === 'vendors') return <AdminEntityManagerLive entity="vendors" onNotice={onNotice} />
   if (item === 'drivers' || item === 'customers' || item === 'fleet') return demoDataEnabled ? <AdminEntityManager entity={item === 'fleet' ? 'vendors' : item} onNotice={onNotice} /> : <AdminEntityManagerModal entity={item} onNotice={onNotice} />

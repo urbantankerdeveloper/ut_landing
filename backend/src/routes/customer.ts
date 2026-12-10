@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { supabase } from '../supabase.js'
 import { logger } from '../lib/logger.js'
 import { bookingSchema } from '../lib/schemas.js'
-import { customerHasGstWaiver, GST_PERCENTAGE, GST_RATE, quoteServices, testPricingPerServicePaise, type InvoiceLineSnapshot } from '../services/pricing.js'
+import { customerHasGstWaiver, GST_PERCENTAGE, GST_RATE, quoteServices, SERVICE_FEE_PAISE, testPricingPerServicePaise, type InvoiceLineSnapshot } from '../services/pricing.js'
 import { generateMissingCustomerInvoices } from '../services/invoices.js'
 import { emitRealtimeToUser, emitRealtimeToVendor } from '../services/realtime.js'
 import { sendPushNotification } from '../services/pushNotifications.js'
@@ -134,7 +134,12 @@ router.get('/services', async (_request, response) => {
 // Offers filter on the current time. The 60 s TTL means an offer can stay listed up to 60 s after valid_until (accepted by product).
 router.get('/pricing', (request, response) => {
   setPublicCacheHeaders(request, response, catalogCacheMaxAgeSeconds, 120)
-  response.json({ gstPercentage: GST_PERCENTAGE, gstRate: GST_RATE, testPricingPerServicePaise: testPricingPerServicePaise() })
+  response.json({
+    gstPercentage: GST_PERCENTAGE,
+    gstRate: GST_RATE,
+    serviceFeePaise: testPricingPerServicePaise() === null ? SERVICE_FEE_PAISE : 0,
+    testPricingPerServicePaise: testPricingPerServicePaise(),
+  })
 })
 router.get('/offers', async (request, response) => {
   try {
@@ -151,7 +156,13 @@ router.use(legacyRouterAuth)
 router.get('/pricing/me', async (request, response) => {
   try {
     const gstWaived = await customerHasGstWaiver(request.authUser!.id)
-    response.json({ gstPercentage: GST_PERCENTAGE, gstRate: gstWaived ? 0 : GST_RATE, gstWaived, testPricingPerServicePaise: testPricingPerServicePaise() })
+    response.json({
+      gstPercentage: GST_PERCENTAGE,
+      gstRate: gstWaived ? 0 : GST_RATE,
+      serviceFeePaise: testPricingPerServicePaise() === null ? SERVICE_FEE_PAISE : 0,
+      gstWaived,
+      testPricingPerServicePaise: testPricingPerServicePaise(),
+    })
   } catch (error) {
     return failure(response, 500, 'GST eligibility could not be checked. Please try again.', 'customer.pricing_failed', error)
   }
@@ -299,6 +310,13 @@ function getBookingServices(data: z.infer<typeof bookingSchema>) {
     longitude: item.longitude ?? (isLegacyPayload ? data.longitude : undefined),
     phoneVerificationChallengeId: item.phoneVerificationChallengeId,
   })).filter((item) => item.serviceId)
+}
+function getPriorityUnits(data: z.infer<typeof bookingSchema>, services: ReturnType<typeof getBookingServices>) {
+  if (data.bookingType !== 'priority') return 0
+  return services.reduce((sum, service) => {
+    const units = Number(service.tankerCount ?? service.quantity ?? 1)
+    return sum + (Number.isInteger(units) && units > 0 ? units : 1)
+  }, 0)
 }
 async function validateServicePhoneVerification(data: z.infer<typeof bookingSchema>, services: ReturnType<typeof getBookingServices>, requireBookingContactVerification = true) {
   const contactChallenges = new Map<string, { challengeId?: string; serviceId: string }>()
@@ -491,7 +509,7 @@ async function createCheckoutBooking(checkout: CheckoutRow, method: 'gateway' | 
       ? []
       : await findNearbyVendors(data.latitude, data.longitude)
     if (config.featureFlags.multi_service_tasks_enabled && services.length > 1) {
-      const weights = await quoteServices(services, undefined, checkout.customer_id, true)
+      const weights = await quoteServices(services, undefined, checkout.customer_id, true, false, getPriorityUnits(data, services))
       if (!weights.serviceAmountsPaise) throw new Error('Service prices could not be allocated.')
       const taskAmountsPaise = allocateServiceAmountsPaise(checkout.quoted_amount_paise, weights.serviceAmountsPaise)
       result = await createMultiServiceBookings({
@@ -651,6 +669,7 @@ async function placeQuotedBooking(request: Request, response: Response, includeQ
       customerId,
       (config.featureFlags.multi_service_tasks_enabled && services.length > 1) || needsInvoiceSnapshot,
       needsInvoiceSnapshot,
+      getPriorityUnits(parsed.data, services),
     )
   } catch (error) {
     return quoteFailure(response, error)
@@ -849,7 +868,7 @@ router.post('/orders/quote-preview', quoteLimit, async (request, response) => {
   const services = getBookingServices(parsed.data)
   if (!services.length) return response.status(400).json({ error: 'At least one service is required' })
   try {
-    const quote = await quoteServices(services, parsed.data.couponCode, request.authUser!.id)
+    const quote = await quoteServices(services, parsed.data.couponCode, request.authUser!.id, false, false, getPriorityUnits(parsed.data, services))
     return response.json({ quote, paymentMethod: parsed.data.paymentMethod ?? 'cod' })
   } catch (error) {
     return quoteFailure(response, error)

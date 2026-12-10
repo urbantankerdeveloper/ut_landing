@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowLeft, ArrowRight, CheckCircle2, MessageCircle, MessageSquare } from 'lucide-react'
 import { useAppNavigation } from '../routing/useAppNavigation'
 import { useFeatureFlags } from '../hooks/useFeatureFlags'
@@ -19,6 +19,13 @@ export default function RequestAdminAccessScreen() {
   const [phoneVerified, setPhoneVerified] = useState(false)
   const [busy, setBusy] = useState(false)
   const [submitted, setSubmitted] = useState(false)
+  const lastAutoVerifyCode = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (!phoneChallengeId || phoneVerified || busy || otp.length !== 6 || lastAutoVerifyCode.current === otp) return
+    lastAutoVerifyCode.current = otp
+    void verifyPhone()
+  }, [phoneChallengeId, phoneVerified, busy, otp])
 
   async function requestOtp() {
     if (!/^\d{10}$/.test(phone)) {
@@ -130,7 +137,7 @@ export default function RequestAdminAccessScreen() {
                 <span>Enter the code sent via {otpChannel === 'whatsapp' ? 'WhatsApp' : 'SMS'}.</span>
               </p>
               <label htmlFor="admin-request-otp">Phone verification code</label>
-              <input id="admin-request-otp" value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" maxLength={6} required />
+              <input id="admin-request-otp" value={otp} onChange={(event) => { lastAutoVerifyCode.current = null; setOtp(event.target.value.replace(/\D/g, '').slice(0, 6)) }} inputMode="numeric" autoComplete="one-time-code" maxLength={6} required />
               <button className="button button-quiet" type="button" disabled={busy || otp.length !== 6} onClick={() => void verifyPhone()}>Verify phone</button>
             </div>}
             {phoneVerified && <p className="admin-access-verified" role="status"><CheckCircle2 size={16} /> Phone verified</p>}

@@ -566,6 +566,39 @@ async function adminAccessAllowed(response: Response, profile: ProfileRow) {
   })
 }
 
+async function driverAccessAllowed(response: Response, userId: string) {
+  const { data: driver, error: driverError } = await supabase
+    .from('drivers')
+    .select('id,is_active,verification')
+    .eq('profile_id', userId)
+    .is('vendor_id', null)
+    .maybeSingle()
+  if (driverError) {
+    logFailure('auth.driver_approval_lookup_failed', response.locals.requestId, driverError.message)
+    response.status(500).json({ error: verificationFailedMessage })
+    return false
+  }
+  const { data: profile, error: profileError } = await supabase
+    .from('profiles')
+    .select('approval_status')
+    .eq('id', userId)
+    .maybeSingle()
+  if (profileError) {
+    logFailure('auth.driver_profile_lookup_failed', response.locals.requestId, profileError.message)
+    response.status(500).json({ error: verificationFailedMessage })
+    return false
+  }
+  if (
+    profile?.approval_status !== 'approved' ||
+    driver?.verification !== 'approved' ||
+    driver.is_active !== true
+  ) {
+    response.status(403).json({ error: 'Your delivery partner account is awaiting approval.' })
+    return false
+  }
+  return true
+}
+
 function phoneProfileFields(profile: Pick<ProfileRow, 'phone_e164' | 'phone_verified' | 'phone_verified_at'>) {
   const phone = toE164IndianMobile(profile.phone_e164 ?? '')
   return {
@@ -1029,6 +1062,7 @@ router.post('/phone/verify-otp', phoneOtpVerifyLimit, async (request, response) 
   if (existingProfile) {
     profile = existingProfile
     if (!(await adminAccessAllowed(response, profile))) return
+    if (profile.role === 'driver' && !(await driverAccessAllowed(response, profile.id))) return
     const { data: existingUser, error: userError } = await authSupabase.auth.admin.getUserById(profile.id)
     if (userError || !existingUser.user?.email) {
       return response.status(403).json({ error: 'The phone account is unavailable.' })
@@ -1367,6 +1401,7 @@ router.post('/login', loginLimit, loginAccountLimit, async (request, response) =
   if ((profile.role === 'admin' || profile.role === 'vendor') && profile.approval_status !== 'approved') {
     return response.status(403).json({ error: adminApprovalPendingMessage })
   }
+  if (profile.role === 'driver' && !(await driverAccessAllowed(response, profile.id))) return
   if (profile.role === 'vendor') {
     const { data: vendor, error: vendorLookupError } = await supabase.from('vendors').select('id').eq('owner_profile_id', profile.id).maybeSingle()
     if (vendorLookupError) return response.status(500).json({ error: 'Vendor profile could not be checked.' })
@@ -1609,11 +1644,12 @@ router.post('/mobile-refresh', async (request, response) => {
   if (!parsed.success) return response.status(400).json({ error: 'Refresh token required' })
   const { data, error } = await authSupabase.auth.refreshSession({ refresh_token: parsed.data.refreshToken })
   if (error || !data.session || !data.user) return response.status(401).json({ error: 'Session expired' })
-  const { data: profile, error: profileError } = await supabase.from('profiles').select('id,role,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required').eq('id', data.user.id).single()
+  const { data: profile, error: profileError } = await supabase.from('profiles').select('id,role,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required,approval_status').eq('id', data.user.id).single()
   if (config.featureFlags.admin_approval_required_enabled) {
     if (profileError || !profile) return response.status(403).json({ error: 'Account profile is unavailable.' })
     if (!(await adminAccessAllowed(response, profile as ProfileRow))) return
   }
+  if (profile?.role === 'driver' && !(await driverAccessAllowed(response, profile.id))) return
   return response.json({ accessToken: data.session.access_token, ...refreshTokenForClient(request.header('x-client-platform'), data.session.refresh_token), user: { id: data.user.id, email: data.user.email, username: profile?.username ?? data.user.email, name: profile?.full_name ?? data.user.email, role: profile?.role ?? 'customer', themeMode: profile?.theme_mode ?? 'system', selfieRequired: profile?.selfie_required === true, ...(profile ? phoneProfileFields(profile as ProfileRow) : { phone: '', phoneVerified: false }) } })
 })
 

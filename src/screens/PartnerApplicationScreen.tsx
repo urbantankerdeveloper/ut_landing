@@ -43,6 +43,13 @@ export default function PartnerApplicationScreen() {
   const [applicationStep, setApplicationStep] = useState(0)
   const formRef = useRef<HTMLFormElement>(null)
   const nextVehicleId = useRef(2)
+  const lastAutoVerifyCode = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (!phoneChallengeId || phoneVerified || otpBusy || otp.length !== 6 || lastAutoVerifyCode.current === otp) return
+    lastAutoVerifyCode.current = otp
+    void verifyPhoneOtp()
+  }, [phoneChallengeId, phoneVerified, otpBusy, otp])
   const submitInProgress = useRef(false)
   const submittedRef = useRef(submitted)
   const [reviewValues, setReviewValues] = useState<Record<string, string>>({})
@@ -327,7 +334,7 @@ export default function PartnerApplicationScreen() {
             autoComplete={phoneOtpChannel === 'sms' ? 'one-time-code' : 'off'}
             maxLength={6}
             value={otp}
-            onChange={(event) => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))}
+            onChange={(event) => { lastAutoVerifyCode.current = null; setOtp(event.target.value.replace(/\D/g, '').slice(0, 6)) }}
             required
           />
         </label>
