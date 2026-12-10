@@ -13,6 +13,7 @@ type RevealProps = {
   threshold?: number
   rootMargin?: string
   className?: string
+  id?: string
 }
 
 export function Reveal({
@@ -25,6 +26,7 @@ export function Reveal({
   threshold = 0.12,
   rootMargin = '0px 0px -8% 0px',
   className = '',
+  id,
 }: RevealProps) {
   const ref = useRef<HTMLElement>(null)
   const enabled = isLandingAnimationEnabled()
@@ -33,6 +35,7 @@ export function Reveal({
   return (
     <Tag
       ref={ref as never}
+      id={id}
       className={`landing-reveal reveal-${variant}${enabled ? '' : ' reveal-disabled'} ${className}`.trim()}
       style={{ ...staggerStyle, transitionDelay: enabled && delay ? `${delay}ms` : '0ms' }}
     >
