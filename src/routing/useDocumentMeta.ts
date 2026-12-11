@@ -1,9 +1,10 @@
 import { useLayoutEffect } from 'react'
 import { chromeContent as c } from '../content/chrome'
+import { companyConfig, getOrganizationJsonLd } from '../config/company'
 import type { ScreenId } from '../stores/navigationStore'
 import { publicScreens, screenFromPath, screenPath } from './paths'
 
-const SITE_ORIGIN = 'https://www.urbantanker.in'
+const SITE_ORIGIN = companyConfig.website
 const INDEXABLE_ROBOTS = 'index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1'
 
 const titles: Record<ScreenId, string> = {
@@ -40,6 +41,17 @@ function setMeta(name: string, content: string) {
   setHeadElement(`meta[name="${name}"]`, () => Object.assign(document.createElement('meta'), { name }), (element) => element.setAttribute('content', content))
 }
 
+function setOrganizationJsonLd() {
+  setHeadElement('script[data-company-json-ld]', () => {
+    const element = document.createElement('script')
+    element.type = 'application/ld+json'
+    element.dataset.companyJsonLd = 'true'
+    return element
+  }, (element) => {
+    element.textContent = JSON.stringify(getOrganizationJsonLd())
+  })
+}
+
 // Sets the title, description, robots and canonical URL for the current route. Crawlers that do not run JavaScript still see the index.html defaults.
 export function useDocumentMeta(pathname: string) {
   useLayoutEffect(() => {
@@ -51,5 +63,6 @@ export function useDocumentMeta(pathname: string) {
     setMeta('googlebot', isPublic ? INDEXABLE_ROBOTS : 'noindex,nofollow')
     const canonicalHref = `${SITE_ORIGIN}${isPublic ? screenPath(screen) : '/'}`
     setHeadElement('link[rel="canonical"]', () => Object.assign(document.createElement('link'), { rel: 'canonical' }), (element) => element.setAttribute('href', canonicalHref))
+    setOrganizationJsonLd()
   }, [pathname])
 }

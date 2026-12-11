@@ -9,6 +9,8 @@
 .reference-copy-card { padding: 24px; background: colors.$white; border: 1px solid colors.$line; border-radius: 16px; box-shadow: 0 8px 22px rgba(colors.$ink, .06); }
 .reference-copy-card h2 { margin: 14px 0 8px; font-size: 20px; }
 .reference-copy-card p { color: colors.$muted; font-size: 13px; }
+.legal-policy-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.legal-policy-grid .reference-copy-card { scroll-margin-top: 92px; }
 .reference-card-icon { display: grid; place-items: center; width: 42px; height: 42px; color: colors.$aqua; background: colors.$teal-50; border-radius: 12px; }
 .public-reference-screen .customer-operation-panel { max-width: 980px; padding: 24px; margin: 0; background: #fff; border: 1px solid colors.$line; border-radius: 16px; }
 .public-order-tracking { display: grid; max-width: 980px; gap: 18px; }
@@ -52,4 +54,4 @@
 .home-screen .service-showcase-card:first-child .service-disclosure { border-color: colors.$teal-200; }
 .home-screen .service-showcase-card:first-child .service-disclosure summary, .home-screen .service-showcase-card:first-child .service-disclosure p { color: colors.$teal-200; }
 @media (max-width: 980px) { .home-screen .service-showcase-card:first-child { grid-column: span 1; } }
-@media (max-width: 760px) { .public-reference-screen { padding: 42px 20px 60px; }.public-reference-grid { grid-template-columns: 1fr; }.public-reference-screen .section-intro h1 { font-size: 42px; }.public-order-lookup-form { grid-template-columns: 1fr; }.public-order-lookup-form .button { grid-column: auto; width: 100%; }.home-screen .service-showcase-card:first-child, .home-screen .service-showcase-card:nth-child(2) { height: auto; min-height: 380px; } }
+@media (max-width: 760px) { .public-reference-screen { padding: 42px 20px 60px; }.public-reference-grid, .legal-policy-grid { grid-template-columns: 1fr; }.public-reference-screen .section-intro h1 { font-size: 42px; }.public-order-lookup-form { grid-template-columns: 1fr; }.public-order-lookup-form .button { grid-column: auto; width: 100%; }.home-screen .service-showcase-card:first-child, .home-screen .service-showcase-card:nth-child(2) { height: auto; min-height: 380px; } }

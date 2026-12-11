@@ -13,13 +13,49 @@ function originOf(url) {
   return url ? new URL(url).origin : ''
 }
 
-const supabaseRef = env.SUPABASE_REF?.trim()
-if (!supabaseRef) throw new Error('prepare-deploy-config: SUPABASE_REF is not set. Set it to the Supabase project reference (the subdomain of <ref>.supabase.co).')
+function supabaseProjectRef(value) {
+  const configuredValue = value?.trim()
+  if (!configuredValue) {
+    throw new Error('prepare-deploy-config: SUPABASE_REF is not set. Set it to a project reference or https://<ref>.supabase.co.')
+  }
+
+  if (!configuredValue.includes('://')) {
+    if (!/^[a-z0-9-]+$/i.test(configuredValue)) {
+      throw new Error('prepare-deploy-config: SUPABASE_REF must be a project reference or https://<ref>.supabase.co.')
+    }
+    return configuredValue
+  }
+
+  let supabaseUrl
+  try {
+    supabaseUrl = new URL(configuredValue)
+  } catch {
+    throw new Error('prepare-deploy-config: SUPABASE_REF must be a project reference or https://<ref>.supabase.co.')
+  }
+
+  const match = supabaseUrl.hostname.match(/^([a-z0-9-]+)\.supabase\.co$/i)
+  if (
+    supabaseUrl.protocol !== 'https:'
+    || supabaseUrl.port
+    || supabaseUrl.username
+    || supabaseUrl.password
+    || supabaseUrl.pathname !== '/'
+    || supabaseUrl.search
+    || supabaseUrl.hash
+    || !match
+  ) {
+    throw new Error('prepare-deploy-config: SUPABASE_REF URL must be https://<ref>.supabase.co.')
+  }
+
+  return match[1]
+}
+
+const supabaseRef = supabaseProjectRef(env.SUPABASE_REF)
 
 const apiOrigin = originOf(env.VITE_API_BASE_URL)
 if (!apiOrigin) throw new Error('prepare-deploy-config: VITE_API_BASE_URL is not set.')
 const realtimeWsOrigin = apiOrigin.replace(/^http/, 'ws')
-const supabaseOrigin = supabaseRef ? `https://${supabaseRef}.supabase.co` : ''
+const supabaseOrigin = `https://${supabaseRef}.supabase.co`
 const canonicalOrigin = originOf(env.VITE_SITE_ORIGIN) || 'https://www.urbantanker.in'
 const indexPath = join(root, 'dist', 'index.html')
 const replacements = {
@@ -34,6 +70,7 @@ let text = await readFile(htaccessPath, 'utf8').catch(() => {
   throw new Error('prepare-deploy-config: dist/.htaccess not found. Run vite build first.')
 })
 for (const [placeholder, value] of Object.entries(replacements)) text = text.replaceAll(placeholder, value)
+text = text.replace(' https://maps.googleapis.com http://localhost:8080 ws://localhost:8080;', ' https://maps.googleapis.com;')
 
 const leftovers = Object.keys(replacements).filter((placeholder) => text.includes(placeholder))
 if (leftovers.length > 0) {

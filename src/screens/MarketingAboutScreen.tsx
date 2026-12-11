@@ -2,6 +2,7 @@ import { ArrowRight, Check, Droplets, ShieldCheck, Truck, type LucideIcon } from
 import { useAppNavigation } from '../routing/useAppNavigation'
 import { aboutContent as c } from '../content/about'
 import { Reveal } from '../components/landing/Reveal'
+import { CompanyIdentity } from '../components/CompanyIdentity'
 
 type CardId = (typeof c.cards)[number]['id']
 
@@ -53,6 +54,17 @@ export default function MarketingAboutScreen() {
               {c.checklist.map((item) => <li key={item.id}><Check size={16} />{item.text}</li>)}
             </ul>
           </div>
+        </div>
+      </section>
+      <section id="company" className="marketing-company-section" aria-labelledby="company-information-heading">
+        <div className="marketing-shell">
+          <div className="marketing-section-heading">
+            <div>
+              <p className="marketing-eyebrow">LEGAL ENTITY</p>
+              <h2 id="company-information-heading">Company Information</h2>
+            </div>
+          </div>
+          <CompanyIdentity variant="legal" />
         </div>
       </section>
       <section className="marketing-bottom-cta">
