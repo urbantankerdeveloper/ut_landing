@@ -30,12 +30,13 @@ const linkScreens: Record<FooterLinkId, ScreenId> = {
   'contact-support': 'account',
 }
 
-const linkHashes: Partial<Record<FooterLinkId, string>> = {
+const linkHashes: Partial<Record<FooterLinkId | 'hazmat', string>> = {
   'company-information': '#company',
   terms: '#terms',
   privacy: '#privacy',
   'service-delivery': '#service-delivery',
   refunds: '#refund',
+  hazmat: '#hazmat',
   contact: '#contact',
 }
 
