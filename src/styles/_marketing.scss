@@ -666,6 +666,19 @@ html.service-backgrounds-enabled .marketing-service-card-media {
   background: colors.$white;
 }
 
+.marketing-company-section {
+  padding: 68px 0;
+  background: colors.$teal-50;
+}
+
+.marketing-company-section .company-identity {
+  max-width: 820px;
+  padding: 24px;
+  background: colors.$white;
+  border: 1px solid colors.$line;
+  border-radius: 18px;
+}
+
 .marketing-about-card {
   min-height: 225px;
 }

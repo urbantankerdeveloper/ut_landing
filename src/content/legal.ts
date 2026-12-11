@@ -9,6 +9,10 @@ export const legalContent = {
     intro: 'Review the conditions that apply to bookings, deliveries, payments and support.',
     cardTitle: 'Service terms',
     cardCopy: 'Bookings are confirmed according to service availability, location, capacity and the details provided during checkout. Delivery updates and support remain available through your account.',
+    serviceDeliveryTitle: 'Service Delivery & Fulfillment Policy',
+    refundTitle: 'Cancellation & Refund Policy',
+    refundCopy: 'Cancellation requests made before dispatch may be eligible for a partial refund. Once a tanker is assigned or dispatch is in progress, the booking is generally non-refundable. Emergency requests are billed at the applicable priority rate.',
+    contactTitle: 'Contact',
   },
   privacy: {
     eyebrow: 'PRIVACY POLICY',

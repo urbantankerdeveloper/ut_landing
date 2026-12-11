@@ -58,10 +58,14 @@ export const chromeContent = {
       },
       {
         id: 'policies-and-help',
-        title: 'Policies and help',
+        title: 'Legal & Compliance',
         links: [
+          { id: 'company-information', label: 'Company information' },
           { id: 'terms', label: 'Terms and conditions' },
+          { id: 'service-delivery', label: 'Service Delivery & Fulfillment Policy' },
+          { id: 'refunds', label: 'Cancellation & Refund Policy' },
           { id: 'privacy', label: 'Privacy policy' },
+          { id: 'contact', label: 'Contact' },
           { id: 'book-a-tanker', label: 'Book a tanker' },
           { id: 'track-your-booking', label: 'Track your booking' },
           { id: 'contact-support', label: 'Contact support' },

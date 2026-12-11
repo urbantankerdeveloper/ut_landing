@@ -52,6 +52,13 @@
     font-size: 18px;
 }
 
+.header-brand {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    align-items: flex-start;
+}
+
 .site-header .main-nav {
     font-size: 12px;
 }
@@ -198,6 +205,20 @@
 
 .menu-toggle {
     display: none;
+}
+
+.ut-duns {
+    display: inline-flex;
+    max-width: 100%;
+    padding: 4px 8px;
+    color: colors.$teal-900;
+    background: colors.$teal-50;
+    border: 1px solid colors.$teal-200;
+    border-radius: 999px;
+    font: 700 9px typography.$font-mono;
+    line-height: 1.25;
+    letter-spacing: .02em;
+    white-space: nowrap;
 }
 
 .site-footer {
@@ -394,6 +415,8 @@
 }
 
 .footer-bottom {
+    display: grid;
+    gap: 14px;
     padding-top: 14px;
     margin-top: 18px;
     border-top: 1px solid colors.$line;
@@ -401,4 +424,96 @@
 
 .footer-bottom p {
     margin: 0;
+}
+
+.company-identity {
+    color: colors.$muted;
+    font-size: 12px;
+    line-height: 1.55;
+}
+
+.company-identity-name {
+    margin: 0 0 10px;
+    color: colors.$ink;
+    font-weight: 800;
+}
+
+.company-identity dl {
+    display: grid;
+    gap: 8px;
+    margin: 0;
+}
+
+.company-identity dl > div {
+    display: grid;
+    grid-template-columns: minmax(120px, .32fr) minmax(0, 1fr);
+    gap: 12px;
+}
+
+.company-identity dl > .company-identity-identifiers {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 10px;
+    align-items: baseline;
+}
+
+.company-identity-identifiers dd:not(:last-child) {
+    margin-right: 10px;
+}
+
+.company-identity dt {
+    color: colors.$ink;
+    font-weight: 700;
+}
+
+.company-identity dd {
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.company-identity address {
+    font-style: normal;
+}
+
+.company-identity a {
+    color: colors.$aqua-dark;
+}
+
+.company-identity-footer {
+    max-width: 760px;
+}
+
+.company-identity-and-seal {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 20px;
+    align-items: center;
+}
+
+.duns-registered-seal {
+    display: block;
+    position: fixed;
+    z-index: 20;
+    right: 16px;
+    bottom: 16px;
+    width: 114px;
+    height: 97px;
+    border: 0;
+}
+
+@media (max-width: 760px) {
+    .duns-registered-seal {
+        right: 8px;
+        bottom: 8px;
+    }
+}
+
+.company-identity-footer dl {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.company-identity-footer dl > div {
+    grid-template-columns: 1fr;
+    gap: 2px;
 }

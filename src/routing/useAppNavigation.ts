@@ -25,10 +25,10 @@ export function prepareScreenChange(pathname: string) {
 export function useAppNavigation() {
   const routerNavigate = useNavigate()
   const { pathname } = useLocation()
-  const navigate = useCallback((screen: ScreenId, options?: { replace?: boolean }) => {
+  const navigate = useCallback((screen: ScreenId, options?: { replace?: boolean; hash?: string }) => {
     const target = screenPath(screen)
     if (!needsLeaveConfirmation(window.location.pathname, target)) prepareScreenChange(target)
-    routerNavigate(target, options)
+    routerNavigate({ pathname: target, hash: options?.hash }, { replace: options?.replace })
   }, [routerNavigate])
   const openWorkspace = useCallback((role: WorkspaceRole, options?: { replace?: boolean }) => navigate(workspaceScreen(role), options), [navigate])
   return {
