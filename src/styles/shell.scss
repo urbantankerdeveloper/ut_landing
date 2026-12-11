@@ -493,8 +493,20 @@
 
 .duns-registered-seal {
     display: block;
-    flex: 0 0 114px;
+    position: fixed;
+    z-index: 20;
+    right: 16px;
+    bottom: 16px;
+    width: 114px;
+    height: 97px;
     border: 0;
+}
+
+@media (max-width: 760px) {
+    .duns-registered-seal {
+        right: 8px;
+        bottom: 8px;
+    }
 }
 
 .company-identity-footer dl {

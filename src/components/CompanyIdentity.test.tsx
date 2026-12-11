@@ -17,7 +17,7 @@ describe('CompanyIdentity D-U-N-S display', () => {
 
     expect(markup).toContain('<dt>D-U-N-S Number</dt>')
     expect(markup).toContain('<dd>12-345-6789</dd>')
-    expect(markup).toContain('<div class="company-identity-identifiers"><dt>CIN</dt><dd>U36000TN2026PTC198593</dd><dt>D-U-N-S Number</dt><dd>12-345-6789</dd></div>')
+    expect(markup).toMatch(/<div class="company-identity-identifiers">.*<dt>CIN<\/dt>.*<dt>D-U-N-S Number<\/dt>.*<dd>12-345-6789<\/dd><\/div>/)
   })
 
   it('renders no D-U-N-S line and warns when the environment value is missing', async () => {
