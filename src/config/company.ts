@@ -70,10 +70,7 @@ export function getOrganizationJsonLd(config: CompanyConfig = companyConfig) {
     ...(duns ? { duns } : {}),
     address: {
       '@type': 'PostalAddress',
-      streetAddress: 'No.46 Keertika Palace, 2 Floor, Sree Ambal Nagar, Pallikaranai',
-      addressLocality: 'Tambaram',
-      addressRegion: 'Tamil Nadu',
-      postalCode: '600100',
+      streetAddress: config.registeredAddress,
       addressCountry: 'IN',
     },
     contactPoint: [

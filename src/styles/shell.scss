@@ -450,6 +450,17 @@
     gap: 12px;
 }
 
+.company-identity dl > .company-identity-identifiers {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 10px;
+    align-items: baseline;
+}
+
+.company-identity-identifiers dd:not(:last-child) {
+    margin-right: 10px;
+}
+
 .company-identity dt {
     color: colors.$ink;
     font-weight: 700;
@@ -471,6 +482,19 @@
 
 .company-identity-footer {
     max-width: 760px;
+}
+
+.company-identity-and-seal {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 20px;
+    align-items: center;
+}
+
+.duns-registered-seal {
+    display: block;
+    flex: 0 0 114px;
+    border: 0;
 }
 
 .company-identity-footer dl {

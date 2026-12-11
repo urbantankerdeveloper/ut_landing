@@ -11,16 +11,16 @@ export function CompanyIdentity({ variant }: CompanyIdentityProps) {
     <div className={`company-identity company-identity-${variant}`}>
       <p className="company-identity-name">{companyConfig.legalName}</p>
       <dl>
-        <div>
+        <div className="company-identity-identifiers">
           <dt>CIN</dt>
           <dd>{companyConfig.cin}</dd>
+          {duns && (
+            <>
+              <dt>D-U-N-S Number</dt>
+              <dd>{duns}</dd>
+            </>
+          )}
         </div>
-        {duns && (
-          <div>
-            <dt>D-U-N-S Number</dt>
-            <dd>{duns}</dd>
-          </div>
-        )}
         <div>
           <dt>Registered address</dt>
           <dd><address>{companyConfig.registeredAddress}</address></dd>

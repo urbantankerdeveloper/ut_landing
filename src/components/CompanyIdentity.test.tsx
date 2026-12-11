@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { DunsRegisteredSeal } from './DunsRegisteredSeal'
 
 describe('CompanyIdentity D-U-N-S display', () => {
   afterEach(() => {
@@ -16,6 +17,7 @@ describe('CompanyIdentity D-U-N-S display', () => {
 
     expect(markup).toContain('<dt>D-U-N-S Number</dt>')
     expect(markup).toContain('<dd>12-345-6789</dd>')
+    expect(markup).toContain('<div class="company-identity-identifiers"><dt>CIN</dt><dd>U36000TN2026PTC198593</dd><dt>D-U-N-S Number</dt><dd>12-345-6789</dd></div>')
   })
 
   it('renders no D-U-N-S line and warns when the environment value is missing', async () => {
@@ -27,5 +29,14 @@ describe('CompanyIdentity D-U-N-S display', () => {
 
     expect(markup).not.toContain('D-U-N-S Number')
     expect(warn).toHaveBeenCalledOnce()
+  })
+
+  it('renders the D&B-provided seal iframe with an accessible title', () => {
+    const markup = renderToStaticMarkup(<DunsRegisteredSeal />)
+
+    expect(markup).toContain('src="https://dunsregistered.dnb.com/SealAuthentication.aspx?Cid=1"')
+    expect(markup).toContain('title="Dun &amp; Bradstreet D-U-N-S Registered Seal"')
+    expect(markup).toContain('width="114" height="97"')
+    expect(markup).toContain('referrerPolicy="origin"')
   })
 })
