@@ -6,7 +6,7 @@ For rollback, set web `VITE_API_BASE_URL=https://urban-tanker-backend.onrender.c
 
 ## Update outside these repositories
 
-- **Backend CORS and tracking links:** set `FRONTEND_ORIGIN=https://www.urbantanker.in` and include both `https://www.urbantanker.in` and `https://urbantanker.in` in `CORS_ORIGINS` (comma-separated if adding other origins). The backend uses `FRONTEND_ORIGIN` to generate public tracking links; keep those links on the website domain, not the API domain.
+- **Backend CORS and tracking links:** set `FRONTEND_ORIGIN=https://www.urbantanker.in` and `CORS_ORIGINS=https://www.urbantanker.in,https://urbantanker.in` on the live API host, then restart/redeploy the API. Browsers send the exact page origin, so allowing only `www` will block requests from the apex domain (and vice versa). The backend uses `FRONTEND_ORIGIN` to generate public tracking links; keep those links on the website domain, not the API domain.
 - **Razorpay:** change the webhook URL to `https://api.urbantanker.in/api/payment/razorpay/webhook`.
 - **WhatsApp, SMS, and email providers:** update any configured callback, delivery-status, or webhook URL to the new API host and preserve the provider-specific path. Verify callbacks after changing the provider console.
 - **Hostinger hPanel:** confirm the Node.js application for `api.urbantanker.in` is deployed and listening on the port supplied by hPanel. Keep SMTP/provider credentials in hPanel environment variables, never in source control.

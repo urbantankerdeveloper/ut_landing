@@ -1,5 +1,5 @@
 export function parseBookingButtonSetting(value: string | undefined) {
-  return value === 'true'
+  return value === undefined || value === 'true'
 }
 
 export const bookingButtonEnabled = parseBookingButtonSetting(import.meta.env.VITE_SHOW_BOOKING_BUTTON)

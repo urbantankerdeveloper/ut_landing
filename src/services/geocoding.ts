@@ -58,6 +58,13 @@ function reportGoogleMapsAuthFailure(reason: unknown) {
   }))
 }
 
+function reportGoogleGeocodingFallback(reason: unknown) {
+  console.warn(JSON.stringify({
+    event: 'location.google_geocoding_fallback_to_openstreetmap',
+    error: reason instanceof Error ? reason.message : 'Unknown error',
+  }))
+}
+
 async function fetchGoogleLookup(point: LatLngLiteral): Promise<DeliveryLocationLookup> {
   if (!googleMapsApiKey.trim()) throw new Error('Google Maps is not configured for address lookup.')
   await loadGoogleMapsApi(googleMapsApiKey, reportGoogleMapsAuthFailure)
@@ -84,7 +91,12 @@ export function lookupDeliveryPoint(point: LatLngLiteral, useGoogle = false): Pr
   if (cached) return Promise.resolve(cached)
 
   if (useGoogle) {
-    return fetchGoogleLookup(point).then((result) => cacheLookup(key, result))
+    return fetchGoogleLookup(point)
+      .catch((error: unknown) => {
+        reportGoogleGeocodingFallback(error)
+        return lookupDeliveryPoint(point, false)
+      })
+      .then((result) => cacheLookup(key, result))
   }
 
   if (pendingLookup) {
