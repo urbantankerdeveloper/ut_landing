@@ -95,9 +95,11 @@ function GoogleMapView({ vehicle, destination, trail, onMapClick, resolver }: Ma
         const instance = new mapsApi.Map(containerRef.current, {
           center: defaultCenter,
           zoom: 11,
+          zoomControl: false,
           mapTypeControl: false,
           streetViewControl: false,
-          fullscreenControl: false,
+          fullscreenControl: true,
+          keyboardShortcuts: false,
           clickableIcons: false,
         })
         tilesLoadedListenerRef.current = instance.addListener('tilesloaded', () => {
@@ -326,7 +328,7 @@ function OsmMapView({ vehicle, destination, trail, onMapClick }: MapViewProps) {
   }
 
   return <>
-    <MapContainer center={initialCenter} zoom={vehicle || destination ? 15 : 11} scrollWheelZoom className="leaflet-map live-fleet-map__canvas">
+    <MapContainer center={initialCenter} zoom={vehicle || destination ? 15 : 11} zoomControl={false} keyboard={false} scrollWheelZoom className="leaflet-map live-fleet-map__canvas">
       <TileLayer attribution={locationContent.map.attribution} url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
       <LeafletMapEvents vehicle={vehicle} destination={destination} followVehicleRef={followVehicleRef} hasPannedRef={hasPannedRef} onUserPan={stopFollowing} onMapClick={onMapClick} onMapReady={setMap} />
       {trail.length > 1 && <Polyline positions={trail.map((point) => [point.lat, point.lng] as [number, number])} pathOptions={{ color: '#f28b30', weight: 4, opacity: 0.75 }} />}
