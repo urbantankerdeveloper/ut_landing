@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { parseBookingButtonSetting, shouldShowBookingButton } from './publicFeatures'
 
 describe('booking button visibility', () => {
-  it('defaults to hidden unless the environment value is exactly true', () => {
-    expect(parseBookingButtonSetting(undefined)).toBe(false)
+  it('defaults to visible unless explicitly disabled', () => {
+    expect(parseBookingButtonSetting(undefined)).toBe(true)
     expect(parseBookingButtonSetting('false')).toBe(false)
     expect(parseBookingButtonSetting('true')).toBe(true)
     expect(parseBookingButtonSetting('TRUE')).toBe(false)
