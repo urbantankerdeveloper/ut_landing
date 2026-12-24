@@ -10,6 +10,7 @@ import { base64FromBytes, prepareSelfieJpeg } from '../utils/selfiePhoto'
 import { CameraUnavailableError, captureFrameAsFile, openFrontCamera } from '../utils/selfieCamera'
 import { authContent as c } from '../content/auth'
 import { notifyError, notifyInfo, notifySuccess } from '../utils/notify'
+import { authenticateTestAccount } from '../auth/testLogin'
 
 type AuthMode = 'login' | 'signup' | 'verify-signup' | 'reset' | 'set-password'
 type SignupRole = 'customer' | 'vendor' | 'admin'
@@ -286,6 +287,17 @@ export default function LoginScreen() {
         return
       }
       if (!normalizedUsername || !password) { notifyError(c.messages.enterCredentials); return }
+      const testLogin = authenticateTestAccount(normalizedUsername, password)
+      if (testLogin.kind === 'invalid-password') {
+        notifyError('The test account password is incorrect.')
+        return
+      }
+      if (testLogin.kind === 'authenticated') {
+        signIn(testLogin.user)
+        trackEvent('auth.login', { role: testLogin.user.role, sessionId: sessionStorage.getItem('urban-tanker-analytics-session') ?? '' })
+        navigate('home', { replace: true })
+        return
+      }
       const response = await authApi.login(normalizedUsername, password)
       if (!response.user.role) throw new Error(c.messages.noWorkspaceRole)
       signIn({ username: response.user.username ?? response.user.email ?? normalizedUsername, role: response.user.role, name: response.user.name ?? normalizedUsername }, response.accessToken ?? response.token)

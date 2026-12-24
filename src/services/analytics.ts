@@ -1,4 +1,5 @@
 import { API_URL } from '../lib/apiBase'
+import { useAuthStore } from '../stores/authStore'
 
 type AnalyticsPayload = Record<string, string | number | boolean | undefined>
 const sessionStorageKey = 'urban-tanker-analytics-session'
@@ -29,6 +30,7 @@ export function trackEvent(name: string, payload: AnalyticsPayload = {}) {
   const event = { name, payload, at: new Date().toISOString() }
   if (import.meta.env.DEV) console.debug(`[analytics] ${name}`, payload)
   window.dispatchEvent(new CustomEvent('urban-tanker-analytics', { detail: event }))
+  if (useAuthStore.getState().user?.id?.startsWith('test-only-')) return
   const properties = Object.fromEntries(Object.entries(payload).filter(([, value]) => value !== undefined))
   if (import.meta.env.VITE_ANALYTICS_BATCH === 'true') {
     const safeProperties = Object.fromEntries(

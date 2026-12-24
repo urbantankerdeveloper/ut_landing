@@ -141,6 +141,14 @@ async function requestWithRetries<T>(path: string, init: RequestInit, retry: boo
 
 async function apiFetchOnce<T>(path: string, init: RequestInit, retry: boolean, timeoutMs?: number): Promise<T> {
   const auth = useAuthStore.getState()
+  if (auth.user?.id?.startsWith('test-only-')) {
+    throw new ApiError(
+      'Test-only sessions cannot access the live API.',
+      403,
+      undefined,
+      'TEST_LOGIN_API_DISABLED',
+    )
+  }
   if (retry && auth.user && !auth.accessToken && !path.startsWith('/auth/')) {
     if (!await refreshSession()) return apiFetchOnce<T>(path, init, false, timeoutMs)
   }

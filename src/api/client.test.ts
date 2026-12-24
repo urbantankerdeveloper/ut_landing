@@ -53,6 +53,25 @@ describe('apiFetch', () => {
     expect(requestHeaders.get('Authorization')).toBe('Bearer restored-token')
   })
 
+  it('blocks live API requests from test-only sessions', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    useAuthStore.setState({
+      user: {
+        id: 'test-only-admin',
+        username: 'admin@urbantanker.in',
+        name: 'Test Admin',
+        role: 'admin',
+      },
+      accessToken: null,
+    })
+
+    await expect(apiFetch('/admin/dashboard-summary')).rejects.toMatchObject({
+      code: 'TEST_LOGIN_API_DISABLED',
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('exposes the response status through ApiError', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 422 })))
 

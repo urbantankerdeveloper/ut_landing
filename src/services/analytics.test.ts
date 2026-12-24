@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { trackEvent } from './analytics'
+import { useAuthStore } from '../stores/authStore'
 
 describe('trackEvent', () => {
   beforeEach(() => {
+    useAuthStore.setState({ user: null, accessToken: null })
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 204 })))
     vi.stubGlobal('sessionStorage', {
       getItem: vi.fn(),
@@ -33,5 +35,21 @@ describe('trackEvent', () => {
       method: 'POST',
       body: expect.stringContaining('"eventName":"booking.created"'),
     }))
+  })
+
+  it('does not send analytics for test-only sessions', () => {
+    useAuthStore.setState({
+      user: {
+        id: 'test-only-admin',
+        username: 'admin@urbantanker.in',
+        name: 'Test Admin',
+        role: 'admin',
+      },
+    })
+
+    trackEvent('auth.login', { role: 'admin' })
+
+    expect(window.dispatchEvent).toHaveBeenCalledOnce()
+    expect(fetch).not.toHaveBeenCalled()
   })
 })

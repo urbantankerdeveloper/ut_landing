@@ -28,6 +28,26 @@ List every supplied HTML page URL with:
 npm run reference:list
 ```
 
+## Test-only role logins
+
+For local UI testing only, set `VITE_TEST_LOGIN_ENABLED=true` in the ignored
+root `.env.local` file and run `npm run dev`. These accounts create mock
+browser sessions with sample workspace data; they do not create server users,
+issue API tokens, or access the live API. The test login is compiled out of
+production builds and remains disabled unless explicitly enabled in Vite
+development mode.
+
+| Role | Login | Password | App |
+| --- | --- | --- | --- |
+| Admin | `admin@urbantanker.in` | `AdminTestOnly123!` | Web portal |
+| Vendor | `vendor@urbantanker.in` | `VendorTestOnly123!` | Web portal and Flutter app |
+| Driver | `partner@urbantanker.in` | `DriverTestOnly123!` | Flutter app |
+
+The web portal has no Driver workspace, and the Flutter app has no Admin
+workspace. Flutter mock logins require a debug run with
+`flutter run --dart-define=MOCK_AUTH=true`; release builds always disable mock
+authentication. Flutter mock sessions also cannot use the API.
+
 The reference server intentionally fails when port `4174` is occupied instead of switching ports silently.
 
 ## Local production frontend with API

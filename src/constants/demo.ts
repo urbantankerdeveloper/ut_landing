@@ -1,3 +1,5 @@
-// Workspace screens must always show API-backed records, loading states, or empty states.
-export const demoDataEnabled = false
+import { testLoginEnabled } from '../auth/testLogin'
+
+// Test-only sessions use sample workspace content and cannot call the live API.
+export const demoDataEnabled = testLoginEnabled
 export const customerDemoDataEnabled = false
