@@ -5,6 +5,7 @@ import { requireAuth, requireRole } from '../middleware/auth.js'
 import { supabase } from '../supabase.js'
 import { ATTENTION_NOTES } from '../services/paymentReconciliation.js'
 import { emitBookingLifecycleEvent, emitRealtime, emitRealtimeToVendor, realtimeHealth } from '../services/realtime.js'
+import { dispatchDriverOffers, notifyAssignedDriver } from '../services/driverDispatch.js'
 import { notifyCustomer } from '../services/customerNotifications.js'
 import { runStorageCleanupSweep } from '../services/jobs.js'
 import { transitionBooking, type BookingStatus } from '../services/bookingLifecycle.js'
@@ -220,7 +221,69 @@ router.patch('/drivers/:id', async (request, response) => { const parsed = z.obj
 router.delete('/drivers/:id', async (request, response) => { const { error } = await supabase.from('drivers').delete().eq('id', request.params.id); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400); response.status(204).send() })
 router.post('/drivers', async (request, response) => { const parsed = z.object({ vendorId: z.string().uuid(), name: z.string().min(2), mobileE164: z.string().regex(/^\d{10}$/), licenceNumber: z.string().min(3), ...optionalCoordinateFields }).superRefine(requireCoordinatePair).safeParse(request.body); if (!parsed.success) return response.status(400).json({ error: 'Invalid driver' }); const { data, error } = await supabase.from('drivers').insert({ vendor_id: parsed.data.vendorId, name: parsed.data.name, mobile_e164: parsed.data.mobileE164, licence_number: parsed.data.licenceNumber, latitude: parsed.data.latitude, longitude: parsed.data.longitude, verification: 'pending', is_active: false }).select().single(); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400); response.status(201).json(data) })
 router.get('/drivers', async (request, response) => { const listRange = listWindow(request.query); const { data, error, count } = await supabase.from('drivers').select('id,vendor_id,name,mobile_e164,licence_number,latitude,longitude,is_active,verification,metadata', exactCount(listRange)).order('name', { ascending: true }).range(listRange.from, listRange.to); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 500); sendList(response, listRange, data ?? [], count) })
-router.patch('/orders/:id/assignment', async (request, response) => { const parsed = z.object({ vendorId: z.string().uuid().optional(), vehicleId: z.string().uuid().optional(), driverId: z.string().uuid().optional() }).refine((value) => value.vendorId || value.vehicleId || value.driverId, { message: 'At least one assignment is required' }).safeParse(request.body); if (!parsed.success) return response.status(400).json({ error: 'Invalid assignment' }); const { data, error } = await transitionBooking({ bookingId: request.params.id, actorId: request.authUser!.id, status: 'vendor_assigned', vendorId: parsed.data.vendorId, vehicleId: parsed.data.vehicleId, driverId: parsed.data.driverId }); if (error || !data) return failure(response, error?.message.includes('NOT_FOUND') ? 404 : 409, error?.message.includes('NOT_FOUND') ? 'Booking not found.' : 'The booking cannot be updated in its current state.', 'adminExtended.transition_failed', error); const assignment = data as { customer_id?: string; vendor_id?: string }; emitRealtime('booking.updated', { bookingId: request.params.id, status: 'vendor_assigned' }, assignment.customer_id); if (assignment.vendor_id) emitRealtimeToVendor(assignment.vendor_id, 'booking.updated', { bookingId: request.params.id, status: 'vendor_assigned' }); void notifyCustomerOfBookingStatus(request.params.id, 'vendor_assigned'); response.json(data) })
+router.patch('/orders/:id/assignment', async (request, response) => {
+  const parsed = z.object({
+    vendorId: z.string().uuid().optional(),
+    vehicleId: z.string().uuid().optional(),
+    driverId: z.string().uuid().optional(),
+  }).refine((value) => value.vendorId || value.vehicleId || value.driverId, {
+    message: 'At least one assignment is required',
+  }).safeParse(request.body)
+  if (!parsed.success) return response.status(400).json({ error: 'Invalid assignment' })
+  const { data, error } = await transitionBooking({
+    bookingId: request.params.id,
+    actorId: request.authUser!.id,
+    status: 'vendor_assigned',
+    vendorId: parsed.data.vendorId,
+    vehicleId: parsed.data.vehicleId,
+    driverId: parsed.data.driverId,
+  })
+  if (error || !data) {
+    return failure(
+      response,
+      error?.message.includes('NOT_FOUND') ? 404 : 409,
+      error?.message.includes('NOT_FOUND') ? 'Booking not found.' : 'The booking cannot be updated in its current state.',
+      'adminExtended.transition_failed',
+      error,
+    )
+  }
+
+  const assignment = data as {
+    id: string
+    reference: string
+    customer_id?: string
+    vendor_id?: string
+    driver_id?: string
+  }
+  emitRealtime('booking.updated', {
+    bookingId: request.params.id,
+    status: 'vendor_assigned',
+  }, assignment.customer_id)
+  if (assignment.vendor_id) {
+    emitRealtimeToVendor(assignment.vendor_id, 'booking.updated', {
+      bookingId: request.params.id,
+      status: 'vendor_assigned',
+    })
+  }
+  void notifyCustomerOfBookingStatus(request.params.id, 'vendor_assigned')
+
+  try {
+    if (assignment.driver_id) {
+      await notifyAssignedDriver(assignment.driver_id, assignment.id, assignment.reference)
+    } else {
+      await dispatchDriverOffers(assignment.id)
+    }
+  } catch (dispatchError) {
+    logger.error('admin.driver_assignment_notification_failed', {
+      bookingId: assignment.id,
+      error: dispatchError instanceof Error ? dispatchError.message : 'Unknown error',
+    })
+    return response.status(500).json({
+      error: 'The vendor assignment was saved, but the driver could not be notified. Refresh the order to retry.',
+    })
+  }
+  response.json(data)
+})
 router.get('/orders/:id/driver-contact', async (request, response) => {
   const parsedId = z.string().uuid().safeParse(request.params.id)
   if (!parsedId.success) return response.status(400).json({ error: 'Invalid booking ID.' })

@@ -17,6 +17,7 @@ import { config } from '../config.js'
 import { createInvoiceIfEligible } from '../services/invoices.js'
 import { getCachedVendorId } from '../services/authCache.js'
 import { emitParentOrderUpdate } from '../services/multiServiceOrderUpdates.js'
+import { notifyAssignedDriver } from '../services/driverDispatch.js'
 const exactCount = (range: ListWindow) => (range.mode === 'paged' ? { count: 'exact' as const } : undefined)
 const optionalCoordinateFields = {
   latitude: z.number().finite().min(-90).max(90).optional(),
@@ -250,6 +251,20 @@ async function handleVendorOrderTransition(request: Request, response: Response)
   if (requestedStatus === 'accepted') {
     await markOtherVendorOffersTaken(current.id, vendor, current.reference)
     await shareAssignment(data as Record<string, unknown>)
+    if (typeof (data as { driver_id?: unknown }).driver_id === 'string') {
+      try {
+        await notifyAssignedDriver(
+          (data as { driver_id: string }).driver_id,
+          current.id,
+          current.reference,
+        )
+      } catch (notificationError) {
+        logger.error('vendor.driver_assignment_notification_failed', {
+          bookingId: current.id,
+          error: notificationError instanceof Error ? notificationError.message : 'Unknown error',
+        })
+      }
+    }
   } else if (requestedStatus === 'delivered') {
     void notifyCustomerOfBookingPushStatus(current.id, 'delivered')
     void notifyCustomerOfBookingWhatsApp(current.id, 'delivery_confirmation', {
@@ -498,12 +513,27 @@ router.post('/orders/:id/delivery/verify', async (request, response) => {
 
   const { data: booking, error: bookingError } = await supabase
     .from('bookings')
-    .select('id,status,customer_id,reference,delivery_otp_hash,delivery_otp_expires_at,delivery_otp_attempts,delivery_otp_sms_sent')
+    .select('id,status,customer_id,reference,driver_id,delivery_otp_hash,delivery_otp_expires_at,delivery_otp_attempts,delivery_otp_sms_sent')
     .eq('id', request.params.id)
     .eq('vendor_id', vendor)
     .single()
   if (bookingError || !booking) return response.status(404).json({ error: 'Vendor booking not found' })
   if (booking.status !== 'arrived') return response.status(409).json({ error: 'Booking is not ready for delivery verification' })
+  if (booking.driver_id) {
+    const { data: linkedDriver, error: linkedDriverError } = await supabase
+      .from('drivers')
+      .select('auth_user_id')
+      .eq('id', booking.driver_id)
+      .maybeSingle()
+    if (linkedDriverError) {
+      return databaseFailure(response, 'vendor.delivery_driver_lookup_failed', linkedDriverError, 500)
+    }
+    if (linkedDriver?.auth_user_id) {
+      return response.status(409).json({
+        error: 'The assigned delivery partner must verify this order in their app.',
+      })
+    }
+  }
 
   const verificationMethod = deliveryVerificationMethod({
     otp: parsed.data.otp,

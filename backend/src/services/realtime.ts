@@ -10,7 +10,13 @@ export function setRealtimeServer(server: Server) {
 }
 
 // Location pings are pushed live but not written to the admin feed. The lifecycle events repeat what booking.updated and notification.created already record.
-const transientRealtimeEvents = new Set(['booking.location.updated', 'booking.vendor_accepted', 'booking.delivered'])
+const transientRealtimeEvents = new Set([
+  'booking.location.updated',
+  'booking.vendor_accepted',
+  'booking.delivered',
+  'driver.order.new',
+  'driver.order.taken',
+])
 
 export type BookingLifecyclePayload = { bookingId: string; vendorId?: string; reference?: string; deliveredAt?: string }
 
@@ -36,6 +42,10 @@ export function emitRealtimeToUser(userId: string, event: string, payload: unkno
 }
 export function emitRealtimeToVendor(vendorId: string, event: string, payload: unknown = {}) {
   realtimeServer?.to(`vendor:${vendorId}`).emit(event, payload)
+  persistUnlessTransient(event, payload)
+}
+export function emitRealtimeToDriver(driverId: string, event: string, payload: unknown = {}) {
+  realtimeServer?.to(`driver:${driverId}`).emit(event, payload)
   persistUnlessTransient(event, payload)
 }
 export function emitRealtimeToBooking(bookingId: string, event: string, payload: unknown = {}) {

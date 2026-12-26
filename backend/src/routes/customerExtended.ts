@@ -129,7 +129,7 @@ router.get('/orders/:orderId/tracking-link', async (request, response) => {
 router.post('/orders/:orderId/delivery-otp', deliveryOtpLimit, async (request, response) => {
   const { data: booking, error: bookingError } = await supabase
     .from('bookings')
-    .select('id,reference,status')
+    .select('id,reference,status,driver_id')
     .eq('id', request.params.orderId)
     .eq('customer_id', request.authUser!.id)
     .single()
@@ -138,7 +138,19 @@ router.post('/orders/:orderId/delivery-otp', deliveryOtpLimit, async (request, r
   const bookingReference = booking.reference
   if (!bookingReference) return response.status(500).json({ error: 'Booking reference is unavailable' })
 
-  const otp = crypto.randomInt(100000, 1000000).toString()
+  let driverAccountLinked = false
+  if (booking.driver_id) {
+    const { data: driver, error: driverError } = await supabase
+      .from('drivers')
+      .select('auth_user_id')
+      .eq('id', booking.driver_id)
+      .maybeSingle()
+    if (driverError) return databaseFailure(response, 'customer.delivery_otp_driver_lookup_failed', driverError, 500)
+    driverAccountLinked = Boolean(driver?.auth_user_id)
+  }
+  const otp = driverAccountLinked
+    ? crypto.randomInt(1000, 10000).toString()
+    : crypto.randomInt(100000, 1000000).toString()
   const otpHash = hashOtp(otp)
   const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString()
   const { data: profile, error: profileError } = await supabase

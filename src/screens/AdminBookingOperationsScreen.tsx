@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, ChevronDown, RefreshCw } from 'lucide-react'
-import { adminApi, type AdminOrder } from '../api/admin'
+import { adminApi, type AdminBookingNotification, type AdminOrder } from '../api/admin'
 import { adminQueryKeys, useAdminBookings, useAdminDispatchSettings, useAdminOrderMutations, useAdminDrivers, useAdminOrdersBoard, useAdminVehicles, useAdminVendors, useUpdateAdminDispatchSettings } from '../hooks/useAdminData'
 import { Modal } from '../components/Modal'
 import { adminOperationsContent as c } from '../content/admin-operations'
@@ -95,6 +95,23 @@ export function AdminBookingOperationsScreen({ onNotice }: { onNotice: (message:
   const queryClient = useQueryClient()
   const [selected, setSelected] = useState<string | null>(null)
   const [selectedBooking, setSelectedBooking] = useState<BookingRow | null>(null)
+  const bookingNotificationsQuery = useQuery({
+    queryKey: ['admin', 'booking-notifications', selectedBooking?.id],
+    queryFn: () => selectedBooking
+      ? adminApi.bookingNotifications(selectedBooking.id)
+      : Promise.resolve([] as AdminBookingNotification[]),
+    enabled: Boolean(selectedBooking),
+  })
+  const resendBookingNotification = useMutation({
+    mutationFn: ({ bookingId, notificationId }: { bookingId: string; notificationId: string }) =>
+      adminApi.resendBookingNotification(bookingId, notificationId),
+    onSuccess: () => {
+      void bookingNotificationsQuery.refetch()
+      onNotice('Notification queued for resend.')
+    },
+    onError: (error) =>
+      onNotice(error instanceof Error ? error.message : 'Notification could not be resent.'),
+  })
   const [assigningBooking, setAssigningBooking] = useState<BookingRow | null>(null)
   const [vendorId, setVendorId] = useState('')
   const [vehicleId, setVehicleId] = useState('')
@@ -321,6 +338,37 @@ export function AdminBookingOperationsScreen({ onNotice }: { onNotice: (message:
             <p>{fulfilment.item_ids?.length ?? 0} services{fulfilment.amount_paise !== undefined ? ` · ₹${(fulfilment.amount_paise / 100).toLocaleString('en-IN')}` : ''}</p>
           </li>)}</ul>
         </section> : null}
+        <section>
+          <h3>Admin notifications</h3>
+          {bookingNotificationsQuery.isLoading && <p>Loading notification status…</p>}
+          {bookingNotificationsQuery.isError && <p role="alert">Notification status could not be loaded.</p>}
+          {!bookingNotificationsQuery.isLoading && !bookingNotificationsQuery.isError && (
+            bookingNotificationsQuery.data?.length
+              ? <div className="booking-notification-list">
+                  {bookingNotificationsQuery.data.map((notification) => {
+                    const failed = notification.status === 'failed' || notification.status === 'permanent_failed'
+                    const statusLabel = formatStatus(notification.status)
+                    return <div className="booking-notification-row" key={notification.id}>
+                      <div>
+                        <strong>{formatStatus(notification.event_type.replace('booking.', ''))} · {notification.channel === 'email' ? 'Email' : 'WhatsApp'}</strong>
+                        <small>{statusLabel}{notification.provider_status ? ` · ${formatStatus(notification.provider_status)}` : ''} · {notification.attempts} attempt(s)</small>
+                        {notification.last_error && <small role="alert">{notification.last_error}</small>}
+                      </div>
+                      {failed && <button
+                        className="button button-quiet"
+                        type="button"
+                        disabled={resendBookingNotification.isPending}
+                        onClick={() => resendBookingNotification.mutate({
+                          bookingId: selectedBooking.id,
+                          notificationId: notification.id,
+                        })}
+                      >Resend</button>}
+                    </div>
+                  })}
+                </div>
+              : <p>No admin notifications queued yet.</p>
+          )}
+        </section>
         <section><h3>{c.bookings.details.deliveryAccessNotes}</h3><p>{selectedBooking.access_notes || c.bookings.details.noAccessNotes}</p></section>
       </div>
     </Modal>}

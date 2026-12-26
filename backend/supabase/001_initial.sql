@@ -15,7 +15,7 @@ grant all on schema public to service_role;
 -- ===== Consolidated from 001_initial.sql =====
 create extension if not exists pgcrypto;
 
-create type public.user_role as enum ('customer','vendor','dispatcher','admin');
+create type public.user_role as enum ('customer','vendor','dispatcher','admin','driver');
 create type public.booking_status as enum ('pending_vendor','vendor_assigned','accepted','en_route','arrived','delivered','cancelled');
 
 create table if not exists public.user_mpin_credentials (
@@ -30,9 +30,28 @@ grant all on public.user_mpin_credentials to service_role;
 create table if not exists public.profiles (id uuid primary key references auth.users(id) on delete cascade, full_name text not null, phone_e164 text unique, role public.user_role not null default 'customer', created_at timestamptz not null default now());
 create table if not exists public.vendors (id uuid primary key default gen_random_uuid(), owner_profile_id uuid references public.profiles(id) on delete set null, business_name text not null, phone_e164 text not null, service_zone text not null, latitude numeric(9,6), longitude numeric(9,6), is_online boolean not null default false, verification text not null default 'pending', created_at timestamptz not null default now(), constraint vendors_coordinates_pair_check check ((latitude is null) = (longitude is null) and (latitude is null or latitude between -90 and 90) and (longitude is null or longitude between -180 and 180)));
 create table if not exists public.vehicles (id uuid primary key default gen_random_uuid(), vendor_id uuid not null references public.vendors(id) on delete cascade, registration_number text not null unique, capacity_litres integer, supported_services text[] not null default '{}', is_active boolean not null default true, metadata jsonb not null default '{}');
-create table if not exists public.drivers (id uuid primary key default gen_random_uuid(), vendor_id uuid not null references public.vendors(id) on delete cascade, name text not null, mobile_e164 text not null, licence_number text not null, latitude numeric(9,6), longitude numeric(9,6), is_active boolean not null default false, verification text not null default 'pending', metadata jsonb not null default '{}', constraint drivers_coordinates_pair_check check ((latitude is null) = (longitude is null) and (latitude is null or latitude between -90 and 90) and (longitude is null or longitude between -180 and 180)));
+create table if not exists public.drivers (id uuid primary key default gen_random_uuid(), vendor_id uuid not null references public.vendors(id) on delete cascade, auth_user_id uuid unique references public.profiles(id) on delete set null, name text not null, mobile_e164 text not null, licence_number text not null, latitude numeric(9,6), longitude numeric(9,6), is_active boolean not null default false, is_online boolean not null default false, verification text not null default 'pending', metadata jsonb not null default '{}', constraint drivers_coordinates_pair_check check ((latitude is null) = (longitude is null) and (latitude is null or latitude between -90 and 90) and (longitude is null or longitude between -180 and 180)));
 create table if not exists public.service_catalog (id uuid primary key default gen_random_uuid(), code text unique not null, name text not null, description text, base_price_paise integer not null default 0, is_active boolean not null default true, config jsonb not null default '{}');
 create table if not exists public.bookings (id uuid primary key default gen_random_uuid(), reference text unique not null, customer_id uuid references public.profiles(id) on delete set null, customer_email text, idempotency_key uuid, vendor_id uuid references public.vendors(id), vehicle_id uuid references public.vehicles(id), service_code text not null references public.service_catalog(code), capacity_litres integer, scheduled_for timestamptz, address_text text not null, latitude numeric(9,6), longitude numeric(9,6), access_notes text, cancellation_reason text, service_details jsonb not null default '[]'::jsonb, quoted_amount_paise integer not null default 0, status public.booking_status not null default 'pending_vendor', delivery_otp_hash text, delivery_otp_expires_at timestamptz, delivery_otp_sms_sent boolean, tracking_token_hash text unique, tracking_token_v2_hash text unique, tracking_token_expires_at timestamptz, tracking_confirmation_sent_at timestamptz, tracking_confirmation_email_sent_at timestamptz, created_at timestamptz not null default now(), updated_at timestamptz not null default now());
+create table if not exists public.driver_order_offers (id uuid primary key default gen_random_uuid(), booking_id uuid not null references public.bookings(id) on delete cascade, driver_id uuid not null references public.drivers(id) on delete cascade, status text not null default 'offered' check (status in ('offered','accepted','declined','expired','taken')), expires_at timestamptz not null, rejection_reason text, created_at timestamptz not null default now(), updated_at timestamptz not null default now(), unique (booking_id, driver_id), check ((status = 'declined' and rejection_reason is not null and length(btrim(rejection_reason)) between 2 and 500) or (status <> 'declined' and rejection_reason is null)));
+create index if not exists driver_order_offers_active_idx on public.driver_order_offers (driver_id, expires_at) where status = 'offered';
+alter table public.driver_order_offers enable row level security;
+revoke all on public.driver_order_offers from public, anon, authenticated;
+grant all on public.driver_order_offers to service_role;
+create table if not exists public.driver_order_issues (
+  id uuid primary key default gen_random_uuid(),
+  booking_id uuid not null references public.bookings(id) on delete cascade,
+  driver_id uuid not null references public.drivers(id) on delete cascade,
+  category text not null check (category in ('gate_access','customer_unreachable','incorrect_address','safety_concern','vehicle_breakdown','other')),
+  details text not null check (length(btrim(details)) between 2 and 500),
+  status text not null default 'open' check (status in ('open','in_review','resolved')),
+  created_at timestamptz not null default now()
+);
+create index if not exists driver_order_issues_open_idx on public.driver_order_issues (status, created_at desc);
+create index if not exists driver_order_issues_booking_idx on public.driver_order_issues (booking_id, created_at desc);
+alter table public.driver_order_issues enable row level security;
+revoke all on public.driver_order_issues from public, anon, authenticated;
+grant all on public.driver_order_issues to service_role;
 create unique index if not exists bookings_customer_idempotency_key_idx on public.bookings(customer_id, idempotency_key) where idempotency_key is not null;
 alter table public.bookings add column if not exists cancellation_reason text;
 alter table public.bookings add column if not exists customer_email text;
@@ -46,6 +65,47 @@ create index if not exists bookings_customer_created_idx on public.bookings(cust
 create index if not exists bookings_vendor_created_idx on public.bookings(vendor_id, created_at desc);
 create index if not exists bookings_tracking_token_hash_idx on public.bookings(tracking_token_hash);
 create table if not exists public.booking_events (id uuid primary key default gen_random_uuid(), booking_id uuid not null references public.bookings(id) on delete cascade, actor_id uuid references public.profiles(id) on delete set null, from_status public.booking_status, to_status public.booking_status not null, note text, created_at timestamptz not null default now());
+create table if not exists public.admin_notification_outbox (
+  id uuid primary key default gen_random_uuid(),
+  booking_id uuid not null references public.bookings(id) on delete cascade,
+  event_type text not null check (event_type in ('booking.confirmed','booking.partner_assigned','booking.dispatched')),
+  channel text not null check (channel in ('email','whatsapp')),
+  idempotency_key text not null,
+  recipient text not null default '',
+  payload jsonb not null default '{}'::jsonb,
+  status text not null default 'pending' check (status in ('pending','sending','sent','failed','permanent_failed')),
+  attempts integer not null default 0 check (attempts >= 0),
+  next_attempt_at timestamptz not null default now(),
+  provider_message_id text,
+  provider_status text,
+  provider_response jsonb,
+  last_error text,
+  recipient_results jsonb not null default '{}'::jsonb,
+  sent_at timestamptz,
+  delivered_at timestamptz,
+  failed_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (booking_id,event_type,channel),
+  unique (idempotency_key)
+);
+create index if not exists admin_notification_outbox_worker_idx on public.admin_notification_outbox (status,next_attempt_at,created_at);
+create index if not exists admin_notification_outbox_booking_idx on public.admin_notification_outbox (booking_id,created_at desc);
+alter table public.admin_notification_outbox enable row level security;
+revoke all on public.admin_notification_outbox from public, anon, authenticated;
+grant all on public.admin_notification_outbox to service_role;
+create or replace function public.admin_notification_booking_payload(p_booking_id uuid) returns jsonb language plpgsql security definer set search_path=public as $$ declare v_booking public.bookings; v_service text; v_profile text; v_vendor text; v_driver text; v_vehicle text; v_area text; v_quantity text; begin select * into v_booking from public.bookings where id=p_booking_id; if not found then return '{}'::jsonb; end if; select name into v_service from public.service_catalog where code=v_booking.service_code limit 1; select full_name into v_profile from public.profiles where id=v_booking.customer_id limit 1; select business_name into v_vendor from public.vendors where id=v_booking.vendor_id limit 1; select name into v_driver from public.drivers where id=v_booking.driver_id limit 1; select registration_number into v_vehicle from public.vehicles where id=v_booking.vehicle_id limit 1; v_area:=coalesce(nullif(trim(split_part(v_booking.address_text,',',greatest(1,array_length(string_to_array(v_booking.address_text,','),1)-1))),''),'Not provided'); v_quantity:=coalesce((select string_agg(coalesce(value->>'quantity',value->>'tankerCount',value->>'capacity',''),', ') from jsonb_array_elements(coalesce(v_booking.service_details,'[]'::jsonb)) value),''); return jsonb_build_object('bookingId',v_booking.id,'reference',v_booking.reference,'createdAt',v_booking.created_at,'scheduledFor',v_booking.scheduled_for,'service',coalesce(v_service,v_booking.service_code),'capacity',coalesce(v_booking.capacity_litres::text,''),'quantity',v_quantity,'area',v_area,'address',v_booking.address_text,'amountPaise',v_booking.quoted_amount_paise,'paymentMethod',v_booking.payment_method,'status',v_booking.status,'customerName',coalesce(v_profile,'Customer'),'customerPhoneMasked',case when coalesce(v_booking.customer_phone_e164,'')='' then '' when length(v_booking.customer_phone_e164)>6 then left(v_booking.customer_phone_e164,4)||'******'||right(v_booking.customer_phone_e164,2) else '******' end,'vendorName',v_vendor,'driverName',v_driver,'vehicleRegistration',v_vehicle); end $$;
+revoke all on function public.admin_notification_booking_payload(uuid) from public, anon, authenticated;
+grant execute on function public.admin_notification_booking_payload(uuid) to service_role;
+create or replace function public.queue_admin_notification(p_booking_id uuid,p_event_type text,p_payload jsonb) returns void language plpgsql security definer set search_path=public as $$ begin insert into public.admin_notification_outbox(booking_id,event_type,channel,idempotency_key,recipient,payload) values(p_booking_id,p_event_type,'email',p_booking_id::text||':'||p_event_type||':email','configured-admin-emails',p_payload) on conflict(booking_id,event_type,channel) do nothing; insert into public.admin_notification_outbox(booking_id,event_type,channel,idempotency_key,recipient,payload) values(p_booking_id,p_event_type,'whatsapp',p_booking_id::text||':'||p_event_type||':whatsapp','configured-admin-whatsapp-numbers',p_payload) on conflict(booking_id,event_type,channel) do nothing; end $$;
+revoke all on function public.queue_admin_notification(uuid,text,jsonb) from public, anon, authenticated;
+grant execute on function public.queue_admin_notification(uuid,text,jsonb) to service_role;
+create or replace function public.enqueue_admin_notifications_from_booking_insert() returns trigger language plpgsql security definer set search_path=public as $$ begin perform public.queue_admin_notification(new.id,'booking.confirmed',public.admin_notification_booking_payload(new.id)); return new; end $$;
+drop trigger if exists bookings_admin_notification_confirmed_trg on public.bookings;
+create trigger bookings_admin_notification_confirmed_trg after insert on public.bookings for each row execute function public.enqueue_admin_notifications_from_booking_insert();
+create or replace function public.enqueue_admin_notifications_from_booking_event() returns trigger language plpgsql security definer set search_path=public as $$ begin if new.to_status='vendor_assigned' then perform public.queue_admin_notification(new.booking_id,'booking.partner_assigned',public.admin_notification_booking_payload(new.booking_id)); elsif new.to_status='en_route' then perform public.queue_admin_notification(new.booking_id,'booking.dispatched',public.admin_notification_booking_payload(new.booking_id)); end if; return new; end $$;
+drop trigger if exists booking_events_admin_notification_trg on public.booking_events;
+create trigger booking_events_admin_notification_trg after insert on public.booking_events for each row execute function public.enqueue_admin_notifications_from_booking_event();
 create table if not exists public.payments (id uuid primary key default gen_random_uuid(), booking_id uuid unique not null references public.bookings(id), provider text not null, provider_order_id text unique, provider_payment_id text unique, amount_paise integer not null default 0, currency char(3) not null default 'INR', status text not null default 'pending', raw_webhook jsonb, created_at timestamptz not null default now());
 create table if not exists public.invoices (id uuid primary key default gen_random_uuid(), number text unique not null, customer_id uuid references public.profiles(id) on delete set null, booking_id uuid references public.bookings(id), service text not null, location text not null, amount numeric not null default 0, status text not null default 'Paid', issued_at timestamptz not null default now());
 create table if not exists public.saved_addresses (id uuid primary key default gen_random_uuid(), user_id uuid not null references public.profiles(id) on delete cascade, label text not null, address text not null, city text not null, pincode text not null, latitude numeric(9,6), longitude numeric(9,6), is_default boolean not null default false, created_at timestamptz not null default now());
@@ -327,6 +387,108 @@ $$;
 
 revoke all on function public.transition_booking_if_status(uuid, uuid, public.booking_status, public.booking_status, uuid, uuid, uuid, text) from public, anon, authenticated;
 grant execute on function public.transition_booking_if_status(uuid, uuid, public.booking_status, public.booking_status, uuid, uuid, uuid, text) to service_role;
+
+create or replace function public.accept_driver_order_offer(
+  p_offer_id uuid,
+  p_driver_id uuid,
+  p_actor_id uuid
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  current_offer public.driver_order_offers;
+  current_driver public.drivers;
+  current_booking public.bookings;
+  accepted_booking public.bookings;
+begin
+  select * into current_offer
+  from public.driver_order_offers
+  where id = p_offer_id and driver_id = p_driver_id
+  for update;
+
+  if not found then
+    return jsonb_build_object('accepted', false, 'reason', 'not_found');
+  end if;
+
+  select * into current_driver
+  from public.drivers
+  where id = p_driver_id and auth_user_id = p_actor_id
+    and is_active and verification = 'approved' and is_online
+  for update;
+
+  if not found then
+    return jsonb_build_object('accepted', false, 'reason', 'driver_unavailable');
+  end if;
+
+  select * into current_booking
+  from public.bookings
+  where id = current_offer.booking_id
+  for update;
+
+  if not found then
+    return jsonb_build_object('accepted', false, 'reason', 'not_found');
+  end if;
+
+  if current_offer.status = 'accepted'
+     and current_booking.driver_id = p_driver_id
+     and current_booking.status = 'accepted' then
+    return jsonb_build_object(
+      'accepted', true,
+      'idempotent', true,
+      'bookingId', current_booking.id,
+      'reference', current_booking.reference,
+      'customerId', current_booking.customer_id
+    );
+  end if;
+
+  if current_offer.status <> 'offered' or current_offer.expires_at <= now() then
+    if current_offer.status = 'offered' then
+      update public.driver_order_offers
+      set status = 'expired', updated_at = now()
+      where id = current_offer.id;
+    end if;
+    return jsonb_build_object('accepted', false, 'reason', 'expired');
+  end if;
+
+  if current_booking.vendor_id is distinct from current_driver.vendor_id
+     or current_booking.status <> 'vendor_assigned'
+     or current_booking.driver_id is not null then
+    update public.driver_order_offers
+    set status = 'taken', updated_at = now()
+    where id = current_offer.id;
+    return jsonb_build_object('accepted', false, 'reason', 'taken');
+  end if;
+
+  accepted_booking := public.transition_booking(
+    current_booking.id,
+    p_actor_id,
+    'accepted',
+    p_driver_id => p_driver_id
+  );
+
+  update public.driver_order_offers
+  set status = 'accepted', updated_at = now()
+  where id = current_offer.id;
+
+  update public.driver_order_offers
+  set status = 'taken', updated_at = now()
+  where booking_id = current_booking.id
+    and id <> current_offer.id
+    and status = 'offered';
+
+  return jsonb_build_object(
+    'accepted', true,
+    'idempotent', false,
+    'bookingId', accepted_booking.id,
+    'reference', accepted_booking.reference,
+    'customerId', accepted_booking.customer_id
+  );
+end;
+$$;
+revoke all on function public.accept_driver_order_offer(uuid, uuid, uuid) from public, anon, authenticated;
+grant execute on function public.accept_driver_order_offer(uuid, uuid, uuid) to service_role;
 
 -- ===== Consolidated from 005_memberships.sql =====
 
@@ -1685,6 +1847,11 @@ alter table public.booking_checkouts enable row level security;
 insert into public.sms_templates (template_key, body, variables) values
   ('cod_switched_to_online', 'Urban Tanker: Booking {{reference}} is paid online. Do NOT collect any cash from the customer.', '{reference}'),
   ('cod_reverted_to_cash', 'Urban Tanker: Booking {{reference}} is back to cash on delivery. Collect the payment from the customer.', '{reference}')
+on conflict (template_key) do nothing;
+insert into public.sms_templates (template_key, body, variables) values
+  ('admin_booking_confirmed', 'Urban Tanker: {{detail}} Open admin: {{trackingUrl}}', '{reference,status,detail,trackingUrl}'),
+  ('admin_partner_assigned', 'Urban Tanker: {{detail}} Open admin: {{trackingUrl}}', '{reference,status,detail,trackingUrl}'),
+  ('admin_dispatched', 'Urban Tanker: {{detail}} Open admin: {{trackingUrl}}', '{reference,status,detail,trackingUrl}')
 on conflict (template_key) do nothing;
 insert into public.email_templates (template_key, subject, body, variables) values
   (

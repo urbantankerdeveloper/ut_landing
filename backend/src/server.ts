@@ -18,6 +18,7 @@ import vendorRoutes from './routes/vendor.js'
 import adminRoutes from './routes/admin.js'
 import customerExtendedRoutes from './routes/customerExtended.js'
 import vendorExtendedRoutes from './routes/vendorExtended.js'
+import driverRoutes from './routes/driver.js'
 import adminExtendedRoutes from './routes/adminExtended.js'
 import adminSmsTemplateRoutes from './routes/adminSmsTemplates.js'
 import adminWhatsAppTemplateRoutes from './routes/adminWhatsAppTemplates.js'
@@ -28,6 +29,7 @@ import supportRoutes from './routes/support.js'
 import analyticsRoutes from './routes/analytics.js'
 import partnerRoutes from './routes/partner.js'
 import adminAccessRoutes from './routes/adminAccess.js'
+import adminNotificationRoutes from './routes/adminNotifications.js'
 import deviceRoutes from './routes/devices.js'
 import dispatcherNotificationRoutes from './routes/dispatcherNotifications.js'
 import publicTrackingRoutes from './routes/publicTracking.js'
@@ -87,10 +89,20 @@ app.use(helmet({
       frameAncestors: ["'none'"],
     },
   },
-})); app.use((_request, response, next) => { response.setHeader('Permissions-Policy', 'camera=(self), geolocation=(self), microphone=(), payment=(self)'); next() }); app.use(cors(corsOptions)); app.use(compression()); app.use(rateLimit({ windowMs: 60_000, limit: 120, store: rateLimitStoreFor(redis), passOnStoreError: true, skip: (request) => request.path === '/health' || request.path === '/health/ready' || (request.method === 'GET' && !request.path.startsWith('/api/') && !request.path.startsWith('/socket.io')) })); app.use(express.json({ limit: '2mb', verify: (request, _response, buffer) => { if ((request as typeof request & { originalUrl?: string }).originalUrl === '/api/payment/razorpay/webhook') (request as typeof request & { rawBody?: Buffer }).rawBody = Buffer.from(buffer) } }))
+})); app.use((_request, response, next) => { response.setHeader('Permissions-Policy', 'camera=(self), geolocation=(self), microphone=(), payment=(self)'); next() }); app.use(cors(corsOptions)); app.use(compression()); app.use(rateLimit({ windowMs: 60_000, limit: 120, store: rateLimitStoreFor(redis), passOnStoreError: true, skip: (request) => request.path === '/health' || request.path === '/health/ready' || (request.method === 'GET' && !request.path.startsWith('/api/') && !request.path.startsWith('/socket.io')) })); app.use(express.json({ limit: '2mb', verify: (request, _response, buffer) => {
+  const originalUrl = (request as typeof request & { originalUrl?: string }).originalUrl
+  if (
+    originalUrl === '/api/payment/razorpay/webhook'
+  ) {
+    (request as typeof request & { rawBody?: Buffer }).rawBody = Buffer.from(buffer)
+  }
+} }))
 app.use(requestObservability(config.SLOW_REQUEST_MS))
 app.use(createHealthRouter({ redisConfigured: Boolean(config.REDIS_URL) }))
-app.use('/api/config', configRoutes); app.use('/api/auth', authRoutes); app.use('/api/devices', deviceRoutes); app.use('/api/dispatcher', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), dispatcherNotificationRoutes); app.use('/api/public', publicTrackingRoutes); app.use('/api/service-enquiries', serviceEnquiryRoutes); app.use('/api/customer', customerRoutes); app.use('/api/customer', customerExtendedRoutes); app.use('/api/customer', multiServiceCustomerRoutes); app.use('/api/vendor', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), vendorRoutes); app.use('/api/vendor', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), vendorExtendedRoutes); app.use('/api/vendor', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), multiServiceVendorRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminExtendedRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), multiServiceAdminRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminSmsTemplateRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminWhatsAppTemplateRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminEmailTemplateRoutes); app.use('/api/admin-access', adminAccessRoutes); app.use('/api/payment', paymentRoutes); app.use('/api/uploads', uploadRoutes); app.use('/api/support', supportRoutes); app.use('/api/analytics', analyticsRoutes); app.use('/api/partner', partnerRoutes); app.use(errorHandler)
+app.use('/api/config', configRoutes); app.use('/api/auth', authRoutes); app.use('/api/devices', deviceRoutes); app.use('/api/dispatcher', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), dispatcherNotificationRoutes); app.use('/api/public', publicTrackingRoutes); app.use('/api/service-enquiries', serviceEnquiryRoutes); app.use('/api/customer', customerRoutes); app.use('/api/customer', customerExtendedRoutes); app.use('/api/customer', multiServiceCustomerRoutes); app.use('/api/vendor', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), vendorRoutes); app.use('/api/vendor', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), vendorExtendedRoutes); app.use('/api/vendor', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), multiServiceVendorRoutes); app.use('/api/driver', driverRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminExtendedRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), multiServiceAdminRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminSmsTemplateRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminWhatsAppTemplateRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminEmailTemplateRoutes);
+app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminNotificationRoutes);
+app.use('/api/admin-access', adminAccessRoutes);
+app.use('/api/payment', paymentRoutes); app.use('/api/uploads', uploadRoutes); app.use('/api/support', supportRoutes); app.use('/api/analytics', analyticsRoutes); app.use('/api/partner', partnerRoutes); app.use(errorHandler)
 if (serveFrontend) app.use(express.static(frontendDist, { index: 'index.html', setHeaders: (response, filePath) => {
   if (filePath.endsWith('index.html')) {
     response.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate')
@@ -128,7 +140,18 @@ async function loadSocketContext(userId: string) {
         getCachedAuthProfile(userId),
         getCachedVendorId(userId),
       ])
-      return { role: profile?.role ?? null, vendor: vendorId ? { id: vendorId } : null }
+      const driverResult = profile?.role === 'driver'
+        ? await supabase.from('drivers').select('id').eq('auth_user_id', userId).maybeSingle()
+        : { data: null, error: null }
+      if (driverResult.error) {
+        logger.error('realtime.user_context_failed', { userId, driverError: driverResult.error.message })
+        return null
+      }
+      return {
+        role: profile?.role ?? null,
+        vendor: vendorId ? { id: vendorId } : null,
+        driver: driverResult.data ?? null,
+      }
     }
     const [{ data: profile, error: profileError }, { data: vendor, error: vendorError }] = await Promise.all([
       supabase.from('profiles').select('role').eq('id', userId).maybeSingle(),
@@ -138,7 +161,14 @@ async function loadSocketContext(userId: string) {
       logger.error('realtime.user_context_failed', { userId, profileError: profileError?.message, vendorError: vendorError?.message })
       return null
     }
-    return { role: profile?.role ?? null, vendor: vendor ?? null }
+    const driverResult = profile?.role === 'driver'
+      ? await supabase.from('drivers').select('id').eq('auth_user_id', userId).maybeSingle()
+      : { data: null, error: null }
+    if (driverResult.error) {
+      logger.error('realtime.user_context_failed', { userId, driverError: driverResult.error.message })
+      return null
+    }
+    return { role: profile?.role ?? null, vendor: vendor ?? null, driver: driverResult.data ?? null }
   } catch (error) {
     logger.error('realtime.user_context_failed', { userId, error: error instanceof Error ? error.message : String(error) })
     return null
@@ -194,7 +224,13 @@ async function handleConnection(socket: Socket) {
   }
   if (context.role === 'admin') socket.join('admins')
   if (context.vendor) socket.join(`vendor:${context.vendor.id}`)
-  socket.emit('connected', { service: 'urban-tanker-realtime', vendorId: context.vendor?.id ?? null, role: context.role })
+  if (context.role === 'driver' && context.driver) socket.join(`driver:${context.driver.id}`)
+  socket.emit('connected', {
+    service: 'urban-tanker-realtime',
+    vendorId: context.vendor?.id ?? null,
+    driverId: context.driver?.id ?? null,
+    role: context.role,
+  })
 }
 io.on('connection', (socket) => {
   handleConnection(socket).catch((error) => {

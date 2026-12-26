@@ -23,6 +23,23 @@ export type AdminEnquiryHistoryRecord = {
 }
 export type AdminSystemHealth = { ok: boolean; migrations: Array<{ table: string; applied: boolean; error?: string }>; configuration: Record<string, boolean>; checkedAt: string }
 export type AdminNotification = { id: string; title: string; event_type: string; payload?: { detail?: string; bookingId?: string; reference?: string; status?: string }; read_at?: string; created_at: string }
+export type AdminBookingNotification = {
+  id: string
+  booking_id: string
+  event_type: 'booking.confirmed' | 'booking.partner_assigned' | 'booking.dispatched'
+  channel: 'email' | 'whatsapp'
+  status: 'pending' | 'sending' | 'sent' | 'failed' | 'permanent_failed'
+  attempts: number
+  next_attempt_at: string
+  provider_message_id: string | null
+  provider_status: string | null
+  last_error: string | null
+  sent_at: string | null
+  delivered_at: string | null
+  failed_at: string | null
+  created_at: string
+  updated_at: string
+}
 export type AdminSmsTemplate = { templateKey: string; body: string; variables: string[]; isActive: boolean; msg91TemplateId: string | null; updatedAt: string; isBuiltIn: boolean; allowedVariables: string[] | null }
 export type AdminEmailTemplate = { templateKey: string; subject: string; body: string; variables: string[]; isActive: boolean; updatedAt: string; allowedVariables: string[] }
 export type AdminWhatsAppTemplate = {
@@ -137,5 +154,12 @@ export const adminApi = {
   analyticsSummary: (days = 30) => apiFetch<AdminAnalyticsSummary>(`/analytics/summary?days=${days}`),
   analyticsExport: (from: string, to: string) => `${API_URL}/analytics/export?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&format=csv`,
   notifications: () => apiFetch<AdminNotification[]>('/admin/notifications'),
+  bookingNotifications: (bookingId: string) =>
+    apiFetch<{ rows: AdminBookingNotification[] }>(`/admin/orders/${encodeURIComponent(bookingId)}/notifications`).then((result) => result.rows),
+  resendBookingNotification: (bookingId: string, notificationId: string) =>
+    apiFetch<{ notification: AdminBookingNotification; resendQueued: boolean }>(
+      `/admin/orders/${encodeURIComponent(bookingId)}/notifications/${encodeURIComponent(notificationId)}/resend`,
+      { method: 'POST' },
+    ),
   markNotificationRead: (id: string) => apiFetch<AdminNotification>(`/admin/notifications/${id}/read`, { method: 'PATCH' }),
 }

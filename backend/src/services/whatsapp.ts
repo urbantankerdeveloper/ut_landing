@@ -220,6 +220,15 @@ function resolveCampaignName(key: SmsTemplateKey) {
     cod_reverted_to_cash:
       config.COMBIRDS_CAMPAIGN_COD_REVERTED_TO_CASH ??
       config.COMBIRDS_WABA_CAMPAIGN_NAME,
+    admin_booking_confirmed:
+      config.COMBIRDS_CAMPAIGN_ADMIN_BOOKING_CONFIRMED ??
+      config.COMBIRDS_WABA_CAMPAIGN_NAME,
+    admin_partner_assigned:
+      config.COMBIRDS_CAMPAIGN_ADMIN_PARTNER_ASSIGNED ??
+      config.COMBIRDS_WABA_CAMPAIGN_NAME,
+    admin_dispatched:
+      config.COMBIRDS_CAMPAIGN_ADMIN_DISPATCHED ??
+      config.COMBIRDS_WABA_CAMPAIGN_NAME,
   }
 
   return campaignNames[key]

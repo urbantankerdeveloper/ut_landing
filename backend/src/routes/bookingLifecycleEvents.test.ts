@@ -452,6 +452,30 @@ describe('vendor order lifecycle events', () => {
       { reference: 'UT-1' },
     )
   })
+
+  it('requires a linked assigned driver to verify their delivery in the driver app', async () => {
+    setResults('vendors', { data: { id: 'vendor-1' }, error: null })
+    setResults('bookings', {
+      data: {
+        id: BOOKING_ID,
+        status: 'arrived',
+        driver_id: 'driver-1',
+      },
+      error: null,
+    })
+    setResults('drivers', {
+      data: { auth_user_id: 'driver-user-1' },
+      error: null,
+    })
+
+    const response = await request(buildApp())
+      .post(`/api/vendor/orders/${BOOKING_ID}/delivery/verify`)
+      .set('x-test-role', 'vendor')
+      .send({ otp: '123456' })
+
+    expect(response.status).toBe(409)
+    expect(response.body.error).toContain('assigned delivery partner')
+  })
 })
 
 describe('admin order status events', () => {

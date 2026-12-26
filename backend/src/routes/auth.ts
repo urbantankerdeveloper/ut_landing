@@ -1377,6 +1377,20 @@ router.post('/login', loginLimit, loginAccountLimit, async (request, response) =
           return response.status(500).json({ error: 'Vendor profile could not be created.' })
         }
       }
+      if (profile.role === 'driver') {
+        const { data: driver, error: driverLookupError } = await supabase
+          .from('drivers')
+          .select('id,is_active,verification')
+          .eq('auth_user_id', profile.id)
+          .maybeSingle()
+        if (driverLookupError) {
+          logFailure('login.driver_lookup_failed', response.locals.requestId, driverLookupError.message)
+          return response.status(500).json({ error: 'Delivery partner profile could not be checked.' })
+        }
+        if (!driver || !driver.is_active || driver.verification !== 'approved') {
+          return response.status(403).json({ error: 'Your delivery partner account is not active.' })
+        }
+      }
     }
   }
   setRefreshCookie(response, data.session.refresh_token)

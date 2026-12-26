@@ -35,6 +35,9 @@ const campaignNameMap: Record<string, string | undefined> = {
   delivery_otp: config.COMBIRDS_CAMPAIGN_DELIVERY_OTP ?? config.COMBIRDS_WABA_CAMPAIGN_NAME,
   cod_switched_to_online: config.COMBIRDS_CAMPAIGN_COD_SWITCHED_TO_ONLINE ?? config.COMBIRDS_WABA_CAMPAIGN_NAME,
   cod_reverted_to_cash: config.COMBIRDS_CAMPAIGN_COD_REVERTED_TO_CASH ?? config.COMBIRDS_WABA_CAMPAIGN_NAME,
+  admin_booking_confirmed: config.COMBIRDS_CAMPAIGN_ADMIN_BOOKING_CONFIRMED ?? config.COMBIRDS_WABA_CAMPAIGN_NAME,
+  admin_partner_assigned: config.COMBIRDS_CAMPAIGN_ADMIN_PARTNER_ASSIGNED ?? config.COMBIRDS_WABA_CAMPAIGN_NAME,
+  admin_dispatched: config.COMBIRDS_CAMPAIGN_ADMIN_DISPATCHED ?? config.COMBIRDS_WABA_CAMPAIGN_NAME,
 }
 type WhatsAppTemplateRow = { template_key: string; body: string; variables: string[]; is_active: boolean; updated_at: string }
 function present(row: WhatsAppTemplateRow) {

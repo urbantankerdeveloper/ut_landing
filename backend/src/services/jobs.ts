@@ -5,6 +5,7 @@ import { databasePool } from '../database.js'
 import { runAnalyticsRetentionSweep } from '../routes/analytics.js'
 import { runPaymentReconciliationSweep } from './paymentReconciliation.js'
 import { runMultiServiceOrderSweep } from '../routes/multiServiceOrders.js'
+import { runAdminNotificationOutboxSweep } from './adminNotifications.js'
 export async function runReminderSweep() {
   const cutoff = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
   const { count, error } = await supabase.from('bookings').select('id', { count: 'exact', head: true }).eq('status', 'accepted').lte('scheduled_for', cutoff)
@@ -37,7 +38,7 @@ const JOBS_LOCK_KEY = 728341
 // Several API instances can share one database; the advisory lock makes sure only one of them runs the sweeps per cycle.
 // In production the sweeps do not run without the lock, so two instances can never both run them.
 async function withJobsLock(task: () => Promise<unknown>) { if (!databasePool) { if (config.NODE_ENV === 'production') throw new Error('Background jobs need SUPABASE_DB_URL for the advisory lock in production'); return task() } const client = await databasePool.connect(); try { const { rows } = await client.query<{ locked: boolean }>('select pg_try_advisory_lock($1) as locked', [JOBS_LOCK_KEY]); if (!rows[0]?.locked) return; try { await task() } finally { await client.query('select pg_advisory_unlock($1)', [JOBS_LOCK_KEY]) } } finally { client.release() } }
-const sweeps = { reminders: runReminderSweep, documentExpiry: runDocumentExpirySweep, storageCleanup: runStorageCleanupSweep, analyticsRetention: runAnalyticsRetentionSweep, paymentReconciliation: runPaymentReconciliationSweep, multiServiceOrders: runMultiServiceOrderSweep }
+const sweeps = { reminders: runReminderSweep, documentExpiry: runDocumentExpirySweep, storageCleanup: runStorageCleanupSweep, analyticsRetention: runAnalyticsRetentionSweep, paymentReconciliation: runPaymentReconciliationSweep, multiServiceOrders: runMultiServiceOrderSweep, adminNotifications: runAdminNotificationOutboxSweep }
 export function startBackgroundJobs() {
   const run = async () => {
     try {
@@ -52,5 +53,16 @@ export function startBackgroundJobs() {
       logger.error('background_jobs.failed', { error: error instanceof Error ? error.message : String(error) })
     }
   }
-  const timer = setInterval(() => { void run() }, 15 * 60 * 1000); timer.unref(); return () => clearInterval(timer)
+  const timer = setInterval(() => { void run() }, 15 * 60 * 1000)
+  const outboxTimer = setInterval(() => {
+    void withJobsLock(async () => {
+      await runAdminNotificationOutboxSweep()
+    })
+  }, 60_000)
+  timer.unref()
+  outboxTimer.unref()
+  return () => {
+    clearInterval(timer)
+    clearInterval(outboxTimer)
+  }
 }

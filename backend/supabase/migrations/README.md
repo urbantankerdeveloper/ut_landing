@@ -31,3 +31,16 @@ reassign cancelled bookings through the assignment workflow. It clears the old
 cancellation reason and delivery OTP, and removes previous fleet assignments
 when the booking is moved to another vendor. Apply it with the migration runner
 after taking and verifying a database backup.
+
+`004_delivery_partner_api.sql` links approved driver records to authenticated
+profiles and adds an atomic driver-offer acceptance workflow. Apply it with the
+migration runner after taking and verifying a database backup.
+
+`005_driver_order_issues.sql` adds the access-issue reports submitted by
+assigned delivery partners. Apply it with the migration runner after taking
+and verifying a database backup.
+
+`006_admin_notification_outbox.sql` adds transactional admin email and
+WhatsApp outbox rows for booking confirmation, partner assignment, and dispatch
+events. Apply it with the migration runner after taking and verifying a database
+backup.

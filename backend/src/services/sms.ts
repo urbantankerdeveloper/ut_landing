@@ -13,6 +13,9 @@ export const smsTemplateKeys = [
   'delivery_otp',
   'cod_switched_to_online',
   'cod_reverted_to_cash',
+  'admin_booking_confirmed',
+  'admin_partner_assigned',
+  'admin_dispatched',
 ] as const
 
 export type SmsTemplateKey = (typeof smsTemplateKeys)[number]
@@ -28,6 +31,9 @@ export const smsTemplateVariables: Record<SmsTemplateKey, readonly string[]> = {
   delivery_otp: ['reference', 'otp'],
   cod_switched_to_online: ['reference'],
   cod_reverted_to_cash: ['reference'],
+  admin_booking_confirmed: ['reference', 'status', 'detail', 'trackingUrl'],
+  admin_partner_assigned: ['reference', 'status', 'detail', 'trackingUrl'],
+  admin_dispatched: ['reference', 'status', 'detail', 'trackingUrl'],
 }
 
 // Placeholders an edited body must keep. An OTP message without {{otp}} cannot do its job.
@@ -41,6 +47,9 @@ export const smsTemplateRequiredVariables: Record<SmsTemplateKey, readonly strin
   delivery_otp: ['otp'],
   cod_switched_to_online: ['reference'],
   cod_reverted_to_cash: ['reference'],
+  admin_booking_confirmed: ['reference', 'detail', 'trackingUrl'],
+  admin_partner_assigned: ['reference', 'detail', 'trackingUrl'],
+  admin_dispatched: ['reference', 'detail', 'trackingUrl'],
 }
 
 // OTP templates cannot be deactivated, because the code paths that send them would then fail.
@@ -102,6 +111,9 @@ function resolveMsg91TemplateId(key: string, stored: string | null): string | un
     delivery_otp: config.MSG91_TEMPLATE_ID_DELIVERY_OTP,
     cod_switched_to_online: config.MSG91_TEMPLATE_ID_COD_SWITCHED_TO_ONLINE,
     cod_reverted_to_cash: config.MSG91_TEMPLATE_ID_COD_REVERTED_TO_CASH,
+    admin_booking_confirmed: undefined,
+    admin_partner_assigned: undefined,
+    admin_dispatched: undefined,
   }
   return ids[key as SmsTemplateKey]
 }
