@@ -3,13 +3,14 @@ import crypto from 'node:crypto'
 import rateLimit from 'express-rate-limit'
 import { z } from 'zod'
 import { authSupabase, supabase } from '../supabase.js'
-import { requireAuth, requireRole } from '../middleware/auth.js'
+import { requireAdminScope, requireAuth } from '../middleware/auth.js'
 import { config } from '../config.js'
 import { limiterStore } from '../services/scaling.js'
 import { toE164IndianMobile } from '../lib/phone.js'
 import { logger } from '../lib/logger.js'
 import { isEmailConfigured, sendEmail } from '../services/providers.js'
 import { adminAccessGrantedEmail } from '../services/signupEmail.js'
+import { invalidateAuthProfile } from '../services/authCache.js'
 
 const router = Router()
 const requestLimit = rateLimit({
@@ -35,7 +36,7 @@ function isEnabled() {
 function requireAdmin(request: Parameters<typeof requireAuth>[0], response: Parameters<typeof requireAuth>[1], next: Parameters<typeof requireAuth>[2]) {
   return requireAuth(request, response, (error?: unknown) => {
     if (error) return next(error)
-    return requireRole('admin')(request, response, next)
+    return requireAdminScope('super_admin')(request, response, next)
   })
 }
 
@@ -98,7 +99,7 @@ router.get('/admins', requireAdmin, async (_request, response) => {
   const [{ data: profiles, error: profilesError }, { data: requests, error: requestsError }] = await Promise.all([
     supabase
       .from('profiles')
-      .select('id,full_name,phone_e164,admin_approval_status,approval_status,is_active,created_at')
+      .select('id,full_name,phone_e164,admin_role,admin_approval_status,approval_status,is_active,created_at')
       .eq('role', 'admin')
       .order('full_name', { ascending: true }),
     supabase
@@ -126,6 +127,7 @@ router.get('/admins', requireAdmin, async (_request, response) => {
       id: profile.id,
       kind: 'admin',
       name: profile.full_name,
+      admin_role: profile.admin_role,
       email: provisionedRequest?.email ?? authUser.user?.email ?? '',
       phone_e164: profile.phone_e164,
       reason: provisionedRequest?.reason ?? null,
@@ -163,29 +165,63 @@ router.get('/admins', requireAdmin, async (_request, response) => {
 })
 
 router.patch('/admins/:id/status', requireAdmin, async (request, response) => {
-  if (!z.string().uuid().safeParse(request.params.id).success) {
+  const adminId = z.string().uuid().safeParse(request.params.id)
+  if (!adminId.success) {
     return response.status(400).json({ error: 'Invalid admin account.' })
   }
   const parsed = z.object({ isActive: z.boolean() }).safeParse(request.body)
   if (!parsed.success) return response.status(400).json({ error: 'Choose whether this admin account is active.' })
 
-  const { data, error } = await supabase
-    .from('profiles')
-    .update({ is_active: parsed.data.isActive })
-    .eq('id', request.params.id)
-    .eq('role', 'admin')
-    .eq('admin_approval_status', 'approved')
-    .select('id,is_active')
-    .maybeSingle()
+  const { data, error } = await supabase.rpc('update_admin_account_access', {
+    p_admin_id: adminId.data,
+    p_admin_role: null,
+    p_is_active: parsed.data.isActive,
+  })
   if (error) {
+    if (error.code === '23514' && error.message.includes('last_active_super_admin')) {
+      return response.status(409).json({ error: 'You cannot deactivate the last active Super admin.' })
+    }
     logger.error('admin_access.admin_status_update_failed', {
       requestId: response.locals.requestId,
       error: error.message,
     })
     return response.status(500).json({ error: 'The admin account status could not be updated.' })
   }
-  if (!data) return response.status(409).json({ error: 'Only approved admin accounts can be activated or deactivated.' })
-  return response.json({ id: data.id, is_active: data.is_active })
+  const updated = data?.[0]
+  if (!updated) return response.status(409).json({ error: 'Only admin accounts can be activated or deactivated.' })
+  await invalidateAuthProfile(adminId.data)
+  return response.json({ id: updated.profile_id, is_active: updated.is_active })
+})
+
+router.patch('/admins/:id/role', requireAdmin, async (request, response) => {
+  const adminId = z.string().uuid().safeParse(request.params.id)
+  if (!adminId.success) {
+    return response.status(400).json({ error: 'Invalid admin account.' })
+  }
+  const parsed = z.object({
+    adminRole: z.enum(['super_admin', 'operations', 'finance']),
+  }).safeParse(request.body)
+  if (!parsed.success) return response.status(400).json({ error: 'Choose a valid admin role.' })
+
+  const { data, error } = await supabase.rpc('update_admin_account_access', {
+    p_admin_id: adminId.data,
+    p_admin_role: parsed.data.adminRole,
+    p_is_active: null,
+  })
+  if (error) {
+    if (error.code === '23514' && error.message.includes('last_active_super_admin')) {
+      return response.status(409).json({ error: 'You cannot remove the last active Super admin.' })
+    }
+    logger.error('admin_access.admin_role_update_failed', {
+      requestId: response.locals.requestId,
+      error: error.message,
+    })
+    return response.status(500).json({ error: 'The admin account role could not be updated.' })
+  }
+  const updated = data?.[0]
+  if (!updated) return response.status(409).json({ error: 'Only admin accounts can be assigned an admin role.' })
+  await invalidateAuthProfile(adminId.data)
+  return response.json({ id: updated.profile_id, admin_role: updated.admin_role })
 })
 
 router.get('/requests', approvalAdminOnly, async (_request, response) => {
@@ -267,6 +303,7 @@ router.patch('/requests/:id', approvalAdminOnly, async (request, response) => {
     phone_verified: true,
     phone_verified_at: now,
     role: 'admin',
+    admin_role: 'operations',
     approval_status: 'approved',
     admin_approval_status: 'approved',
   })

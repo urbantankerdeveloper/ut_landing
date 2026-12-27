@@ -213,7 +213,21 @@ router.post('/orders/:orderId/delivery-otp', deliveryOtpLimit, async (request, r
 
   response.status(201).json({ otp, expiresAt, whatsappSent: smsSent, smsSent })
 })
-router.patch('/orders/:orderId/reschedule', async (request, response) => { const parsed = z.object({ scheduledFor: z.string().datetime() }).safeParse(request.body); if (!parsed.success || new Date(parsed.data.scheduledFor).getTime() <= Date.now()) return response.status(400).json({ error: 'Scheduled time must be a valid future datetime' }); const { data, error } = await supabase.from('bookings').update({ scheduled_for: parsed.data.scheduledFor, updated_at: new Date().toISOString() }).eq('id', request.params.orderId).eq('customer_id', request.authUser!.id).in('status', ['pending_vendor', 'vendor_assigned', 'accepted']).select().maybeSingle(); if (error) return databaseFailure(response, 'customerExtended.database_error', error, 400); if (!data) return response.status(409).json({ error: 'Booking cannot be rescheduled in its current state' }); void notifyCustomerOfBookingStatus(data.id, 'rescheduled'); response.json(data) })
+router.patch('/orders/:orderId/reschedule', async (request, response) => {
+  const parsed = z.object({ scheduledFor: z.string().datetime() }).safeParse(request.body)
+  if (!parsed.success || new Date(parsed.data.scheduledFor).getTime() <= Date.now()) {
+    return response.status(400).json({ error: 'Scheduled time must be a valid future datetime' })
+  }
+  const { data, error } = await supabase.rpc('enqueue_admin_notification_reschedule', {
+    p_booking_id: request.params.orderId,
+    p_actor_id: request.authUser!.id,
+    p_scheduled_for: parsed.data.scheduledFor,
+  })
+  if (error) return databaseFailure(response, 'customerExtended.database_error', error, 400)
+  if (!data) return response.status(409).json({ error: 'Booking cannot be rescheduled in its current state' })
+  void notifyCustomerOfBookingStatus(data.id, 'rescheduled')
+  response.json(data)
+})
 router.patch('/orders/:orderId/status', async (request, response) => {
   const parsed = statusSchema.safeParse(request.body)
   if (!parsed.success) return response.status(400).json({ error: 'Invalid status' })
@@ -328,7 +342,7 @@ router.get('/payments/:bookingId', async (request, response) => {
 })
 router.get('/contracts', async (request, response) => { const { data, error } = await supabase.from('customer_contracts').select('*').eq('customer_id', request.authUser!.id).order('created_at', { ascending: false }); if (error) return databaseFailure(response, 'customerExtended.database_error', error, 500); response.json(data ?? []) })
 router.post('/contracts', async (request, response) => { const parsed = z.object({ propertyType: z.string().min(2).max(40), servicePlan: z.record(z.string(), z.unknown()), address: z.string().min(3).max(240), estimate: z.number().nonnegative() }).safeParse(request.body); if (!parsed.success) return response.status(400).json({ error: 'Invalid contract request' }); const { data, error } = await supabase.from('customer_contracts').insert({ customer_id: request.authUser!.id, property_type: parsed.data.propertyType, service_plan: parsed.data.servicePlan, address: parsed.data.address, estimate: parsed.data.estimate }).select().single(); if (error) return databaseFailure(response, 'customerExtended.database_error', error, 400); response.status(201).json(data) })
-router.get('/offers', async (_request, response) => { const { data, error } = await supabase.from('coupons').select('id,code,title,discount_type,discount_value,valid_until').eq('is_active', true).or('valid_until.is.null,valid_until.gte.' + new Date().toISOString()).order('created_at', { ascending: false }); if (error) return databaseFailure(response, 'customerExtended.database_error', error, 500); response.json(data ?? []) })
+router.get('/offers', async (_request, response) => { const { data, error } = await supabase.from('coupons').select('id,code,title,discount_type,discount_value,max_discount_paise,valid_until').eq('is_active', true).or('valid_until.is.null,valid_until.gte.' + new Date().toISOString()).order('created_at', { ascending: false }); if (error) return databaseFailure(response, 'customerExtended.database_error', error, 500); response.json(data ?? []) })
 async function loadMembershipPlans() {
   const { data, error } = await supabase.from('membership_plans').select('*').eq('is_active', true).order('amount')
   if (error) throw error

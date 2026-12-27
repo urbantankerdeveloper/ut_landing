@@ -1,5 +1,5 @@
 import { Suspense } from 'react'
-import { Navigate, useParams } from 'react-router'
+import { Navigate, useLocation, useParams } from 'react-router'
 import { lazyWithRetry } from '../utils/lazyWithRetry'
 import { ScreenSkeleton } from './ScreenSkeleton'
 import { useAuthStore } from '../stores/authStore'
@@ -23,8 +23,9 @@ export function ScreenRenderer({ screen }: { screen: ScreenId }) {
 // Workspaces belong to one signed-in role. Anyone else is sent to the home page, or to their own workspace.
 export function WorkspaceRoute() {
 	const { role } = useParams()
+	const location = useLocation()
 	const user = useAuthStore((state) => state.user)
-	if (!user) return <Navigate to="/" replace />
+	if (!user) return <Navigate to="/login" replace state={{ from: location }} />
 	if (!isWorkspaceRole(role) || role !== user.role) return <Navigate to={screenPath(workspaceScreen(user.role))} replace />
 	return <ScreenRenderer screen={workspaceScreen(role)} />
 }

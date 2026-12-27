@@ -752,6 +752,14 @@ router.post('/location', async (request, response) => {
     .eq('id', driver.id)
   if (updateError) return databaseFailure(response, 'driver.location_update_failed', updateError, 400)
 
+  emitRealtimeToAdmins('driver.location.updated', {
+    driverId: driver.id,
+    bookingId: booking?.id ?? null,
+    latitude: parsed.data.latitude,
+    longitude: parsed.data.longitude,
+    recorded_at: new Date().toISOString(),
+  })
+
   if (booking) {
     const { error: locationError } = await supabase.from('vendor_location_updates').insert({
       booking_id: booking.id,

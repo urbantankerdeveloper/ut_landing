@@ -2,7 +2,7 @@ import { databaseFailure } from '../lib/httpErrors.js'
 import { Router, type Response } from 'express'
 import crypto from 'node:crypto'
 import { z } from 'zod'
-import { requireAuth, requireRole } from '../middleware/auth.js'
+import { requireAdminScope, requireAuth, requireRole } from '../middleware/auth.js'
 import { supabase } from '../supabase.js'
 import { logger } from '../lib/logger.js'
 import { refundAmountInPaise, signaturesMatch } from '../services/paymentSecurity.js'
@@ -298,7 +298,7 @@ router.post('/razorpay/webhook', async (request, response) => {
   }
   response.status(202).json({ accepted: true })
 })
-router.post('/payments/:id/refund', requireAuth, requireRole('admin'), async (request, response) => {
+router.post('/payments/:id/refund', requireAuth, requireRole('admin'), requireAdminScope('finance'), async (request, response) => {
   const parsed = z.object({ amount: z.number().positive().optional() }).safeParse(request.body)
   const keys = razorpay()
   if (!parsed.success) return response.status(400).json({ error: 'Invalid refund' })
@@ -328,7 +328,23 @@ router.post('/payments/:id/refund', requireAuth, requireRole('admin'), async (re
     await releaseClaim()
     return response.status(502).json({ error: 'Payment provider refund failed' })
   }
-  const { data, error } = await supabase.from('payments').update({ status: refundedAfter >= payment.amount_paise ? 'refunded' : 'paid', updated_at: new Date().toISOString() }).eq('id', payment.id).eq('refunded_paise', refundedAfter).select().single()
+  const providerBody = await providerResponse.text()
+  let providerRefundId: string | null = null
+  try {
+    const refund = JSON.parse(providerBody) as { id?: unknown }
+    if (typeof refund.id === 'string') providerRefundId = refund.id
+  } catch {
+    providerRefundId = null
+  }
+  const refundReference = providerRefundId ?? `refund-${payment.id}-${refundedAfter}`
+  const { data, error } = await supabase.rpc('record_admin_refund_event', {
+    p_payment_id: payment.id,
+    p_actor_id: request.authUser!.id,
+    p_refunded_after: refundedAfter,
+    p_refund_amount: refundAmount,
+    p_provider_refund_id: providerRefundId,
+    p_reference: refundReference,
+  })
   if (error) return databaseFailure(response, 'payments.refund_status_failed', error, 500, 'The refund was sent but the payment record could not be updated. Contact support.')
   try {
     await syncInvoicePaymentStatus(data.booking_id, data.status, Number(data.refunded_paise ?? 0))

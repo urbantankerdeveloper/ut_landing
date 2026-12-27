@@ -12,6 +12,7 @@ export function setRealtimeServer(server: Server) {
 // Location pings are pushed live but not written to the admin feed. The lifecycle events repeat what booking.updated and notification.created already record.
 const transientRealtimeEvents = new Set([
   'booking.location.updated',
+  'driver.location.updated',
   'booking.vendor_accepted',
   'booking.delivered',
   'driver.order.new',

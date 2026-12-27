@@ -56,6 +56,7 @@ vi.mock('../middleware/auth.js', () => ({
   },
   requireRole: (role: string) => (request: { profile?: { role?: string } }, response: { status: (code: number) => { json: (body: unknown) => void } }, next: () => void) =>
     request.profile?.role === role ? next() : response.status(403).json({ error: 'Insufficient permissions' }),
+  requireAdminScope: () => (_request: unknown, _response: unknown, next: () => void) => next(),
 }))
 vi.mock('../services/realtime.js', () => ({
   emitRealtime: mocks.emitRealtime,
@@ -174,13 +175,28 @@ describe('admin dashboard summaries', () => {
     setResults('bookings',
       ...[1, 2, 3, 4, 5].map((count) => ({ data: null, error: null, count })),
       { data: null, error: null, count: 6 },
+      { data: null, error: null, count: 12 },
     )
     setResults('payments',
       { data: [{ amount_paise: 4100 }, { amount_paise: 900 }], error: null },
       { data: null, error: null, count: 7 },
     )
     setResults('partner_applications', { data: null, error: null, count: 8 })
-    setResults('vendors', { data: null, error: null, count: 9 })
+    setResults('vendors',
+      { data: null, error: null, count: 9 },
+      {
+        data: [
+          {
+            vehicles: [
+              { is_active: true, verification: 'approved' },
+              { is_active: true, verification: 'approved' },
+              { is_active: false, verification: 'approved' },
+            ],
+          },
+        ],
+        error: null,
+      },
+    )
     setResults('drivers', { data: null, error: null, count: 10 })
     setResults('dispatcher_alerts', { data: null, error: null, count: 11 })
 
@@ -197,7 +213,9 @@ describe('admin dashboard summaries', () => {
         en_route: 4,
         arrived: 5,
       },
+      todayBookings: 12,
       todayRevenuePaise: 5000,
+      onlineVehicles: 2,
       pendingPartnerApplications: 8,
       onlineVendors: 9,
       activeDrivers: 10,

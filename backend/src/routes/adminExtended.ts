@@ -1,7 +1,7 @@
 import { databaseFailure } from '../lib/httpErrors.js'
 import { z } from 'zod'
 import express, { Router } from 'express'
-import { requireAuth, requireRole } from '../middleware/auth.js'
+import { requireAdminScope, requireAuth, requireRole } from '../middleware/auth.js'
 import { supabase } from '../supabase.js'
 import { ATTENTION_NOTES } from '../services/paymentReconciliation.js'
 import { emitBookingLifecycleEvent, emitRealtime, emitRealtimeToVendor, realtimeHealth } from '../services/realtime.js'
@@ -32,8 +32,33 @@ function requireCoordinatePair(value: { latitude?: number; longitude?: number },
     context.addIssue({ code: 'custom', message: 'Latitude and longitude must be provided together.' })
   }
 }
+function maskAdminMobile(value: string | null | undefined) {
+  const digits = value?.replace(/\D/g, '') ?? ''
+  return digits.length >= 6
+    ? `+91 ${digits.slice(-10, -8)}•••••${digits.slice(-3)}`
+    : digits ? '••••' : null
+}
+async function recordAdminAudit(
+  actorId: string,
+  action: string,
+  entityType: string,
+  entityId: string,
+  metadata: Record<string, unknown>,
+) {
+  return supabase.from('audit_logs').insert({
+    actor_id: actorId,
+    action,
+    entity_type: entityType,
+    entity_id: entityId,
+    metadata,
+  })
+}
 const legacyRouterAuth = (request: express.Request, response: express.Response, next: express.NextFunction) => config.featureFlags.AUTH_MOUNT_ONCE ? next() : requireAuth(request, response, next)
-const router = Router(); router.use(legacyRouterAuth, (request, response, next) => { const role = request.profile?.role; if (role === 'admin') return next(); if (role === 'dispatcher' && (/^\/alerts(?:\/[^/]+)?$/.test(request.path) || /^\/orders\/[^/]+\/(assignment|status|cancel|driver-contact|notify-customer)$/.test(request.path))) return next(); return response.status(403).json({ error: 'Insufficient permissions' }) }); router.use(['/system/health', '/storage/cleanup', '/services', '/services/:id/pricing', '/payments', '/payouts', '/dispatch-settings'], requireRole('admin'))
+const router = Router(); router.use(legacyRouterAuth, (request, response, next) => { const role = request.profile?.role; if (role === 'admin') return next(); if (role === 'dispatcher' && (/^\/alerts(?:\/[^/]+)?$/.test(request.path) || /^\/orders\/[^/]+(?:\/(assignment|status|cancel|reschedule|driver-contact|notify-customer|eligible-vehicles))?$/.test(request.path))) return next(); return response.status(403).json({ error: 'Insufficient permissions' }) }); router.use(['/system/health', '/storage/cleanup', '/services', '/services/:id/pricing', '/payments', '/payouts', '/dispatch-settings'], requireRole('admin'))
+router.use(['/dashboard-summary', '/availability-by-area', '/notifications'], requireAdminScope('dashboard'))
+router.use(['/vendors', '/vehicles', '/drivers', '/orders', '/alerts'], requireAdminScope('operations'))
+router.use(['/payments', '/payouts'], requireAdminScope('finance'))
+router.use(['/system/health', '/storage/cleanup', '/services', '/dispatch-settings', '/notification-settings', '/feature-flags', '/admin-accounts', '/subscriptions', '/contracts', '/enquiries', '/complaints', '/audit-logs'], requireAdminScope('super_admin'))
 const optionSurchargesPaiseSchema = z.record(z.enum(['capacity', 'waterType', 'serviceType', 'grade', 'pump', 'materialType']), z.record(z.string().min(1).max(100), z.number().int().nonnegative().max(1_000_000_000))).optional()
 router.use('/services', async (request, response, next) => {
   if (!['POST', 'PATCH'].includes(request.method)) return next()
@@ -67,7 +92,7 @@ router.get('/dashboard-summary', requireRole('admin'), async (_request, response
   if (!config.featureFlags.admin_dashboard_v2_enabled) return response.status(404).json({ error: 'The admin dashboard is disabled.' })
   const { from, to } = indiaDayBounds()
   const staleBefore = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()
-  const [statusResults, revenueResult, applicationsResult, vendorsResult, driversResult, alertsResult, failedPaymentsResult, stuckOrdersResult] = await Promise.all([
+  const [statusResults, revenueResult, applicationsResult, vendorsResult, driversResult, alertsResult, failedPaymentsResult, stuckOrdersResult, todayBookingsResult, onlineFleetResult] = await Promise.all([
     Promise.all(ACTIVE_BOOKING_STATUSES.map((status) =>
       supabase.from('bookings').select('id', { count: 'exact', head: true }).eq('status', status))),
     supabase.from('payments').select('amount_paise').eq('status', 'paid').gte('captured_at', from).lt('captured_at', to),
@@ -77,6 +102,8 @@ router.get('/dashboard-summary', requireRole('admin'), async (_request, response
     supabase.from('dispatcher_alerts').select('id', { count: 'exact', head: true }).eq('status', 'open'),
     supabase.from('payments').select('id', { count: 'exact', head: true }).eq('status', 'failed'),
     supabase.from('bookings').select('id', { count: 'exact', head: true }).in('status', ACTIVE_BOOKING_STATUSES).lt('updated_at', staleBefore),
+    supabase.from('bookings').select('id', { count: 'exact', head: true }).gte('created_at', from).lt('created_at', to),
+    supabase.from('vendors').select('vehicles(is_active,verification)').eq('is_online', true).eq('verification', 'approved'),
   ])
   const failedResult = [
     ...statusResults,
@@ -87,12 +114,18 @@ router.get('/dashboard-summary', requireRole('admin'), async (_request, response
     alertsResult,
     failedPaymentsResult,
     stuckOrdersResult,
+    todayBookingsResult,
+    onlineFleetResult,
   ].find((result) => result.error)
   if (failedResult?.error) return databaseFailure(response, 'adminExtended.dashboard_summary_failed', failedResult.error, 500)
 
   response.json({
     activeOrdersByStatus: Object.fromEntries(ACTIVE_BOOKING_STATUSES.map((status, index) => [status, statusResults[index]?.count ?? 0])),
+    todayBookings: todayBookingsResult.count ?? 0,
     todayRevenuePaise: (revenueResult.data ?? []).reduce((total, payment) => total + Number(payment.amount_paise ?? 0), 0),
+    onlineVehicles: (onlineFleetResult.data ?? []).reduce((total, vendor) =>
+      total + (vendor.vehicles ?? []).filter((vehicle) =>
+        vehicle.is_active && vehicle.verification === 'approved').length, 0),
     pendingPartnerApplications: applicationsResult.count ?? 0,
     onlineVendors: vendorsResult.count ?? 0,
     activeDrivers: driversResult.count ?? 0,
@@ -120,6 +153,53 @@ router.get('/dispatch-settings', async (_request, response) => {
     databaseFailure(response, 'adminExtended.dispatch_setting_lookup_failed', error, 500)
   }
 })
+router.get('/notification-settings', async (_request, response) => {
+  const [settingsResult, recipientsResult] = await Promise.all([
+    supabase.from('admin_notification_settings')
+      .select('unassigned_alert_minutes,updated_at')
+      .eq('id', 1)
+      .maybeSingle(),
+    supabase.from('admin_notification_recipients')
+      .select('channel,recipient')
+      .order('channel', { ascending: true }),
+  ])
+  const lookupError = settingsResult.error ?? recipientsResult.error
+  if (lookupError) return databaseFailure(response, 'adminExtended.notification_settings_failed', lookupError, 500)
+  const recipients = recipientsResult.data ?? []
+  response.json({
+    unassignedAlertMinutes: settingsResult.data?.unassigned_alert_minutes ?? null,
+    emailRecipients: recipients
+      .filter((recipient) => recipient.channel === 'email')
+      .map((recipient) => recipient.recipient),
+    whatsappRecipients: recipients
+      .filter((recipient) => recipient.channel === 'whatsapp')
+      .map((recipient) => recipient.recipient),
+    updatedAt: settingsResult.data?.updated_at ?? null,
+  })
+})
+router.patch('/notification-settings', async (request, response) => {
+  const parsed = z.object({
+    unassignedAlertMinutes: z.number().int().min(1).max(10080),
+    emailRecipients: z.array(z.string().trim().email()).min(1).max(50),
+    whatsappRecipients: z.array(z.string().trim().regex(/^\+[1-9]\d{7,14}$/)).min(1).max(50),
+  }).superRefine((value, context) => {
+    if (new Set(value.emailRecipients).size !== value.emailRecipients.length) {
+      context.addIssue({ code: 'custom', path: ['emailRecipients'], message: 'Email recipients must be unique.' })
+    }
+    if (new Set(value.whatsappRecipients).size !== value.whatsappRecipients.length) {
+      context.addIssue({ code: 'custom', path: ['whatsappRecipients'], message: 'WhatsApp recipients must be unique.' })
+    }
+  }).safeParse(request.body)
+  if (!parsed.success) return response.status(400).json({ error: 'Invalid notification settings.' })
+  const { data, error } = await supabase.rpc('admin_update_notification_settings', {
+    p_actor_id: request.authUser!.id,
+    p_unassigned_alert_minutes: parsed.data.unassignedAlertMinutes,
+    p_email_recipients: parsed.data.emailRecipients,
+    p_whatsapp_recipients: parsed.data.whatsappRecipients,
+  })
+  if (error) return databaseFailure(response, 'adminExtended.notification_settings_update_failed', error, 400)
+  response.json(data)
+})
 router.patch('/dispatch-settings', async (request, response) => {
   const parsed = z.object({ manualAssignmentModeEnabled: z.boolean() }).safeParse(request.body)
   if (!parsed.success) return response.status(400).json({ error: 'Invalid dispatch setting' })
@@ -135,11 +215,14 @@ router.patch('/vendors/:id/status', async (request, response) => {
   const parsed = z.object({
     status: z.enum(['pending', 'approved', 'rejected', 'suspended']).optional(),
     isOnline: z.boolean().optional(),
-  }).refine((value) => value.status !== undefined || value.isOnline !== undefined).safeParse(request.body)
-  if (!parsed.success) return response.status(400).json({ error: 'Invalid vendor status' })
+    reason: z.string().trim().min(2).max(500).optional(),
+  }).refine((value) => value.status !== undefined || value.isOnline !== undefined)
+    .refine((value) => !['rejected', 'suspended'].includes(value.status ?? '') || value.reason !== undefined)
+    .safeParse(request.body)
+  if (!parsed.success) return response.status(400).json({ error: 'A valid vendor status and rejection or suspension reason are required.' })
   const { data: current, error: currentError } = await supabase
     .from('vendors')
-    .select('verification,owner_profile_id,business_name')
+    .select('verification,is_online,owner_profile_id,business_name')
     .eq('id', request.params.id)
     .single()
   if (currentError || !current) return response.status(404).json({ error: 'Vendor not found' })
@@ -149,6 +232,18 @@ router.patch('/vendors/:id/status', async (request, response) => {
   const update = Object.fromEntries(Object.entries({ verification: parsed.data.status, is_online: online }).filter(([, value]) => value !== undefined))
   const { data, error } = await supabase.from('vendors').update(update).eq('id', request.params.id).select().single()
   if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400)
+  const { error: auditError } = await recordAdminAudit(
+    request.authUser!.id,
+    'vendor.status_changed',
+    'vendor',
+    request.params.id,
+    {
+      old: { verification: current.verification, isOnline: current.is_online },
+      new: { verification: data.verification, isOnline: data.is_online },
+      reason: parsed.data.reason ?? null,
+    },
+  )
+  if (auditError) return failure(response, 500, 'Vendor status was saved, but its audit record failed. Contact engineering.', 'adminExtended.vendor_audit_failed', auditError)
   if (current.owner_profile_id) await invalidateAuthVendor(current.owner_profile_id)
   if (current.verification !== nextVerification && (nextVerification === 'approved' || nextVerification === 'rejected')) {
     void notifyVendorByProfileId(
@@ -211,21 +306,341 @@ router.patch('/admin-accounts/:id/approval', async (request, response) => {
   }
   response.json(data)
 })
-router.patch('/vehicles/:id/status', async (request, response) => { const parsed = z.object({ verification: z.enum(['pending','approved','rejected','suspended']), isActive: z.boolean().optional() }).safeParse(request.body); if (!parsed.success) return response.status(400).json({ error: 'Invalid vehicle status' }); const { data, error } = await supabase.from('vehicles').update(Object.fromEntries(Object.entries({ verification: parsed.data.verification, is_active: parsed.data.isActive }).filter(([, value]) => value !== undefined))).eq('id', request.params.id).select().single(); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400); response.json(data) })
+router.patch('/documents/:id/status', requireAdminScope('operations'), async (request, response) => {
+  const id = z.string().uuid().safeParse(request.params.id)
+  const parsed = z.object({
+    verification: z.enum(['approved', 'rejected']),
+    reason: z.string().trim().min(2).max(500).optional(),
+  }).safeParse(request.body)
+  if (!id.success || !parsed.success || (parsed.data.verification === 'rejected' && !parsed.data.reason)) {
+    return response.status(400).json({ error: 'A valid document decision and rejection reason are required.' })
+  }
+  const { data: current, error: lookupError } = await supabase.from('documents')
+    .select('id,owner_type,owner_id,document_type,verification')
+    .eq('id', id.data)
+    .maybeSingle()
+  if (lookupError) return databaseFailure(response, 'adminExtended.document_status_lookup_failed', lookupError, 500)
+  if (!current) return response.status(404).json({ error: 'Document not found.' })
+  const { data, error } = await supabase.from('documents')
+    .update({
+      verification: parsed.data.verification,
+      reviewed_by: request.authUser!.id,
+      reviewed_at: new Date().toISOString(),
+    })
+    .eq('id', id.data)
+    .select('id,verification,reviewed_by,reviewed_at')
+    .single()
+  if (error) return databaseFailure(response, 'adminExtended.document_status_update_failed', error, 400)
+  const { error: auditError } = await recordAdminAudit(
+    request.authUser!.id,
+    'document.status_changed',
+    'document',
+    id.data,
+    {
+      ownerType: current.owner_type,
+      ownerId: current.owner_id,
+      documentType: current.document_type,
+      old: current.verification,
+      new: parsed.data.verification,
+      reason: parsed.data.reason ?? null,
+    },
+  )
+  if (auditError) return failure(response, 500, 'Document status was saved, but its audit record failed. Contact engineering.', 'adminExtended.document_audit_failed', auditError)
+  response.json(data)
+})
+router.patch('/vehicles/:id/status', async (request, response) => {
+  const id = z.string().uuid().safeParse(request.params.id)
+  const parsed = z.object({
+    verification: z.enum(['pending', 'approved', 'rejected', 'suspended']),
+    isActive: z.boolean().optional(),
+    reason: z.string().trim().min(2).max(500).optional(),
+  }).safeParse(request.body)
+  if (!id.success || !parsed.success || (['rejected', 'suspended'].includes(parsed.data.verification) && !parsed.data.reason)) {
+    return response.status(400).json({ error: 'A valid vehicle status and rejection or suspension reason are required.' })
+  }
+  const { data: current, error: lookupError } = await supabase.from('vehicles')
+    .select('id,verification,is_active')
+    .eq('id', id.data)
+    .maybeSingle()
+  if (lookupError) return databaseFailure(response, 'adminExtended.vehicle_status_lookup_failed', lookupError, 500)
+  if (!current) return response.status(404).json({ error: 'Vehicle not found.' })
+  const { data, error } = await supabase.from('vehicles')
+    .update({ verification: parsed.data.verification, ...(parsed.data.isActive === undefined ? {} : { is_active: parsed.data.isActive }) })
+    .eq('id', id.data)
+    .select('id,verification,is_active')
+    .single()
+  if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400)
+  const { error: auditError } = await recordAdminAudit(
+    request.authUser!.id,
+    'vehicle.status_changed',
+    'vehicle',
+    id.data,
+    {
+      old: { verification: current.verification, isActive: current.is_active },
+      new: { verification: data.verification, isActive: data.is_active },
+      reason: parsed.data.reason ?? null,
+    },
+  )
+  if (auditError) return failure(response, 500, 'Vehicle status was saved, but its audit record failed. Contact engineering.', 'adminExtended.vehicle_audit_failed', auditError)
+  response.json(data)
+})
 router.patch('/vehicles/:id', async (request, response) => { const parsed = z.object({ registrationNumber: z.string().min(3).optional(), capacityLitres: z.number().int().positive().optional(), supportedServices: z.array(z.string()).optional() }).safeParse(request.body); if (!parsed.success) return response.status(400).json({ error: 'Invalid vehicle update' }); const { data, error } = await supabase.from('vehicles').update(Object.fromEntries(Object.entries({ registration_number: parsed.data.registrationNumber, capacity_litres: parsed.data.capacityLitres, supported_services: parsed.data.supportedServices }).filter(([, value]) => value !== undefined))).eq('id', request.params.id).select().single(); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400); response.json(data) })
 router.delete('/vehicles/:id', async (request, response) => { const { error } = await supabase.from('vehicles').delete().eq('id', request.params.id); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400); response.status(204).send() })
 router.post('/vehicles', async (request, response) => { const parsed = z.object({ vendorId: z.string().uuid(), registrationNumber: z.string().min(3), capacityLitres: z.number().int().positive(), supportedServices: z.array(z.string()).default([]) }).safeParse(request.body); if (!parsed.success) return response.status(400).json({ error: 'Invalid vehicle' }); const { data, error } = await supabase.from('vehicles').insert({ vendor_id: parsed.data.vendorId, registration_number: parsed.data.registrationNumber, capacity_litres: parsed.data.capacityLitres, supported_services: parsed.data.supportedServices, verification: 'pending' }).select().single(); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400); response.status(201).json(data) })
-router.get('/vehicles', async (request, response) => { const listRange = listWindow(request.query); const { data, error, count } = await supabase.from('vehicles').select('id,vendor_id,registration_number,capacity_litres,supported_services,is_active,verification,metadata', exactCount(listRange)).order('registration_number', { ascending: true }).range(listRange.from, listRange.to); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 500); sendList(response, listRange, data ?? [], count) })
-router.patch('/drivers/:id/status', async (request, response) => { const parsed = z.object({ verification: z.enum(['pending','approved','rejected','suspended']), isActive: z.boolean().optional() }).safeParse(request.body); if (!parsed.success) return response.status(400).json({ error: 'Invalid driver status' }); const { data, error } = await supabase.from('drivers').update(Object.fromEntries(Object.entries({ verification: parsed.data.verification, is_active: parsed.data.isActive }).filter(([, value]) => value !== undefined))).eq('id', request.params.id).select().single(); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400); response.json(data) })
+router.get('/vehicles', async (request, response) => { const listRange = listWindow(request.query); const { data, error, count } = await supabase.from('vehicles').select('id,vendor_id,registration_number,capacity_litres,supported_services,is_active,verification', exactCount(listRange)).order('registration_number', { ascending: true }).range(listRange.from, listRange.to); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 500); sendList(response, listRange, data ?? [], count) })
+router.patch('/drivers/:id/status', async (request, response) => {
+  const id = z.string().uuid().safeParse(request.params.id)
+  const parsed = z.object({
+    verification: z.enum(['pending', 'approved', 'rejected', 'suspended']),
+    isActive: z.boolean().optional(),
+    reason: z.string().trim().min(2).max(500).optional(),
+  }).safeParse(request.body)
+  if (!id.success || !parsed.success || (['rejected', 'suspended'].includes(parsed.data.verification) && !parsed.data.reason)) {
+    return response.status(400).json({ error: 'A valid driver status and rejection or suspension reason are required.' })
+  }
+  const { data: current, error: lookupError } = await supabase.from('drivers')
+    .select('id,verification,is_active')
+    .eq('id', id.data)
+    .maybeSingle()
+  if (lookupError) return databaseFailure(response, 'adminExtended.driver_status_lookup_failed', lookupError, 500)
+  if (!current) return response.status(404).json({ error: 'Driver not found.' })
+  const { data, error } = await supabase.from('drivers')
+    .update({ verification: parsed.data.verification, ...(parsed.data.isActive === undefined ? {} : { is_active: parsed.data.isActive }) })
+    .eq('id', id.data)
+    .select('id,verification,is_active')
+    .single()
+  if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400)
+  const { error: auditError } = await recordAdminAudit(
+    request.authUser!.id,
+    'driver.status_changed',
+    'driver',
+    id.data,
+    {
+      old: { verification: current.verification, isActive: current.is_active },
+      new: { verification: data.verification, isActive: data.is_active },
+      reason: parsed.data.reason ?? null,
+    },
+  )
+  if (auditError) return failure(response, 500, 'Driver status was saved, but its audit record failed. Contact engineering.', 'adminExtended.driver_audit_failed', auditError)
+  response.json(data)
+})
 router.patch('/drivers/:id', async (request, response) => { const parsed = z.object({ name: z.string().min(2).optional(), mobileE164: z.string().regex(/^\d{10}$/).optional(), licenceNumber: z.string().min(3).optional(), ...optionalCoordinateFields }).superRefine(requireCoordinatePair).safeParse(request.body); if (!parsed.success) return response.status(400).json({ error: 'Invalid driver update' }); const { data, error } = await supabase.from('drivers').update(Object.fromEntries(Object.entries({ name: parsed.data.name, mobile_e164: parsed.data.mobileE164, licence_number: parsed.data.licenceNumber, latitude: parsed.data.latitude, longitude: parsed.data.longitude }).filter(([, value]) => value !== undefined))).eq('id', request.params.id).select().single(); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400); response.json(data) })
 router.delete('/drivers/:id', async (request, response) => { const { error } = await supabase.from('drivers').delete().eq('id', request.params.id); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400); response.status(204).send() })
 router.post('/drivers', async (request, response) => { const parsed = z.object({ vendorId: z.string().uuid(), name: z.string().min(2), mobileE164: z.string().regex(/^\d{10}$/), licenceNumber: z.string().min(3), ...optionalCoordinateFields }).superRefine(requireCoordinatePair).safeParse(request.body); if (!parsed.success) return response.status(400).json({ error: 'Invalid driver' }); const { data, error } = await supabase.from('drivers').insert({ vendor_id: parsed.data.vendorId, name: parsed.data.name, mobile_e164: parsed.data.mobileE164, licence_number: parsed.data.licenceNumber, latitude: parsed.data.latitude, longitude: parsed.data.longitude, verification: 'pending', is_active: false }).select().single(); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400); response.status(201).json(data) })
-router.get('/drivers', async (request, response) => { const listRange = listWindow(request.query); const { data, error, count } = await supabase.from('drivers').select('id,vendor_id,name,mobile_e164,licence_number,latitude,longitude,is_active,verification,metadata', exactCount(listRange)).order('name', { ascending: true }).range(listRange.from, listRange.to); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 500); sendList(response, listRange, data ?? [], count) })
+router.get('/drivers', async (request, response) => {
+  const listRange = listWindow(request.query)
+  const { data, error, count } = await supabase
+    .from('drivers')
+    .select('id,vendor_id,name,mobile_e164,latitude,longitude,is_online,is_active,verification', exactCount(listRange))
+    .order('name', { ascending: true })
+    .range(listRange.from, listRange.to)
+  if (error) return databaseFailure(response, 'adminExtended.database_error', error, 500)
+  sendList(response, listRange, (data ?? []).map(({ mobile_e164, ...driver }) => ({
+    ...driver,
+    mobile_masked: maskAdminMobile(mobile_e164),
+  })), count)
+})
+router.get('/orders/:id', async (request, response) => {
+  const bookingId = z.string().uuid().safeParse(request.params.id)
+  if (!bookingId.success) return response.status(400).json({ error: 'Invalid booking ID.' })
+  const { data: booking, error: bookingError } = await supabase
+    .from('bookings')
+    .select('id,reference,customer_id,customer_phone_e164,service_code,capacity_litres,scheduled_for,address_text,latitude,longitude,quoted_amount_paise,status,cancellation_reason,created_at,updated_at,vendor_id,vehicle_id,driver_id,payment_method')
+    .eq('id', bookingId.data)
+    .maybeSingle()
+  if (bookingError) return databaseFailure(response, 'adminExtended.booking_detail_failed', bookingError, 500)
+  if (!booking) return response.status(404).json({ error: 'Booking not found.' })
+
+  const customerResult = booking.customer_id
+    ? await supabase.from('profiles').select('full_name,phone_e164').eq('id', booking.customer_id).maybeSingle()
+    : { data: null, error: null }
+  if (customerResult.error) return databaseFailure(response, 'adminExtended.booking_customer_failed', customerResult.error, 500)
+  const vendorResult = booking.vendor_id
+    ? await supabase.from('vendors').select('business_name').eq('id', booking.vendor_id).maybeSingle()
+    : { data: null, error: null }
+  if (vendorResult.error) return databaseFailure(response, 'adminExtended.booking_vendor_failed', vendorResult.error, 500)
+  const vehicleResult = booking.vehicle_id
+    ? await supabase.from('vehicles').select('registration_number').eq('id', booking.vehicle_id).maybeSingle()
+    : { data: null, error: null }
+  if (vehicleResult.error) return databaseFailure(response, 'adminExtended.booking_vehicle_failed', vehicleResult.error, 500)
+  const driverResult = booking.driver_id
+    ? await supabase.from('drivers').select('name').eq('id', booking.driver_id).maybeSingle()
+    : { data: null, error: null }
+  if (driverResult.error) return databaseFailure(response, 'adminExtended.booking_driver_failed', driverResult.error, 500)
+  const [paymentResult, eventsResult, schedulesResult, notificationsResult] = await Promise.all([
+    supabase.from('payments')
+      .select('id,amount_paise,currency,status,method,refunded_paise,captured_at')
+      .eq('booking_id', booking.id)
+      .maybeSingle(),
+    supabase.from('booking_events')
+      .select('id,from_status,to_status,note,created_at')
+      .eq('booking_id', booking.id)
+      .order('created_at', { ascending: true })
+      .limit(100),
+    supabase.from('booking_schedule_changes')
+      .select('previous_scheduled_for,scheduled_for,reason,created_at')
+      .eq('booking_id', booking.id)
+      .order('created_at', { ascending: true })
+      .limit(50),
+    supabase.from('admin_notification_outbox')
+      .select('id,channel,status,sent_at,failed_at')
+      .eq('booking_id', booking.id)
+      .order('created_at', { ascending: false })
+      .limit(20),
+  ])
+  const relatedError = paymentResult.error ?? eventsResult.error ?? schedulesResult.error ?? notificationsResult.error
+  if (relatedError) return databaseFailure(response, 'adminExtended.booking_related_data_failed', relatedError, 500)
+  const customerPhone = customerResult.data?.phone_e164 ?? booking.customer_phone_e164
+  const digits = typeof customerPhone === 'string' ? customerPhone.replace(/\D/g, '') : ''
+  const customerPhoneMasked = digits.length >= 6
+    ? `+91 ${digits.slice(-10, -8)}•••••${digits.slice(-3)}`
+    : customerPhone ? '••••' : null
+  const events = [
+    ...(eventsResult.data ?? []),
+    ...(schedulesResult.data ?? []).map((change) => ({
+      id: `schedule-${change.created_at}`,
+      from_status: null,
+      to_status: 'rescheduled',
+      note: [
+        change.previous_scheduled_for
+          ? `From ${change.previous_scheduled_for}`
+          : null,
+        `To ${change.scheduled_for}`,
+        change.reason ? `Reason: ${change.reason}` : null,
+      ].filter(Boolean).join(' · '),
+      created_at: change.created_at,
+    })),
+  ].sort((left, right) =>
+    new Date(left.created_at ?? 0).getTime() - new Date(right.created_at ?? 0).getTime())
+  response.json({
+    id: booking.id,
+    reference: booking.reference,
+    customer_id: booking.customer_id,
+    service_code: booking.service_code,
+    capacity_litres: booking.capacity_litres,
+    scheduled_for: booking.scheduled_for,
+    address_text: booking.address_text,
+    latitude: booking.latitude,
+    longitude: booking.longitude,
+    quoted_amount_paise: booking.quoted_amount_paise,
+    status: booking.status,
+    cancellation_reason: booking.cancellation_reason,
+    created_at: booking.created_at,
+    updated_at: booking.updated_at,
+    vendor_id: booking.vendor_id,
+    vehicle_id: booking.vehicle_id,
+    driver_id: booking.driver_id,
+    payment_method: booking.payment_method,
+    customer_name: customerResult.data?.full_name ?? 'Customer',
+    customer_phone_masked: customerPhoneMasked,
+    vendor_name: vendorResult.data?.business_name ?? null,
+    vehicle_registration: vehicleResult.data?.registration_number ?? null,
+    driver_name: driverResult.data?.name ?? null,
+    payment: paymentResult.data
+      ? {
+          id: paymentResult.data.id,
+          amount_paise: paymentResult.data.amount_paise,
+          currency: paymentResult.data.currency,
+          status: paymentResult.data.status,
+          method: paymentResult.data.method,
+          refunded_paise: paymentResult.data.refunded_paise,
+          captured_at: paymentResult.data.captured_at,
+        }
+      : null,
+    events,
+    notifications: notificationsResult.data ?? [],
+  })
+})
+router.get('/orders/:id/eligible-vehicles', async (request, response) => {
+  const bookingId = z.string().uuid().safeParse(request.params.id)
+  if (!bookingId.success) return response.status(400).json({ error: 'Invalid booking ID.' })
+  const { data: booking, error: bookingError } = await supabase
+    .from('bookings')
+    .select('id,status,service_code,capacity_litres,latitude,longitude,vehicle_id,driver_id')
+    .eq('id', bookingId.data)
+    .maybeSingle()
+  if (bookingError) return databaseFailure(response, 'adminExtended.assignment_booking_failed', bookingError, 500)
+  if (!booking) return response.status(404).json({ error: 'Booking not found.' })
+  if (!['pending_vendor', 'cancelled'].includes(booking.status)) {
+    return response.status(409).json({ error: 'This booking cannot be assigned in its current state.' })
+  }
+
+  const [vendorsResult, vehiclesResult, driversResult, assignmentsResult] = await Promise.all([
+    supabase.from('vendors').select('id,business_name,is_online,verification').limit(2000),
+    supabase.from('vehicles').select('id,vendor_id,registration_number,capacity_litres,supported_services,is_active,verification').limit(2000),
+    supabase.from('drivers').select('id,vendor_id,name,latitude,longitude,is_active,is_online,verification').limit(2000),
+    supabase.from('bookings')
+      .select('id,vehicle_id,driver_id')
+      .in('status', ['vendor_assigned', 'accepted', 'en_route', 'arrived'])
+      .limit(2000),
+  ])
+  const lookupError = vendorsResult.error ?? vehiclesResult.error ?? driversResult.error ?? assignmentsResult.error
+  if (lookupError) return databaseFailure(response, 'adminExtended.assignment_candidates_failed', lookupError, 500)
+  const vendors = new Map((vendorsResult.data ?? []).map((vendor) => [vendor.id, vendor]))
+  const assignedVehicles = new Set((assignmentsResult.data ?? [])
+    .filter((item) => item.id !== booking.id && item.vehicle_id)
+    .map((item) => item.vehicle_id))
+  const assignedDrivers = new Set((assignmentsResult.data ?? [])
+    .filter((item) => item.id !== booking.id && item.driver_id)
+    .map((item) => item.driver_id))
+  const distanceKm = (latitude: number | null, longitude: number | null) => {
+    if (latitude == null || longitude == null || booking.latitude == null || booking.longitude == null) return null
+    const radians = (degrees: number) => degrees * Math.PI / 180
+    const lat1 = radians(Number(booking.latitude))
+    const lat2 = radians(Number(latitude))
+    const deltaLat = lat2 - lat1
+    const deltaLon = radians(Number(longitude)) - radians(Number(booking.longitude))
+    const a = Math.sin(deltaLat / 2) ** 2
+      + Math.cos(lat1) * Math.cos(lat2) * Math.sin(deltaLon / 2) ** 2
+    return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+  }
+  const options = (vehiclesResult.data ?? []).flatMap((vehicle) => {
+    const vendor = vendors.get(vehicle.vendor_id)
+    if (!vendor) return []
+    const vendorDrivers = (driversResult.data ?? []).filter((driver) => driver.vendor_id === vendor.id)
+    const availableDrivers = vendorDrivers.filter((driver) =>
+      driver.is_active
+      && driver.is_online
+      && driver.verification === 'approved'
+      && (!assignedDrivers.has(driver.id) || driver.id === booking.driver_id))
+    const drivers = availableDrivers.length ? availableDrivers : [vendorDrivers[0] ?? null]
+    return drivers.map((driver) => {
+      let reason: string | null = null
+      if (vendor.verification !== 'approved') reason = 'Partner documents are not approved'
+      else if (!vendor.is_online) reason = 'Partner is offline'
+      else if (!vehicle.is_active || vehicle.verification !== 'approved') reason = 'Vehicle documents are not approved'
+      else if ((vehicle.capacity_litres ?? 0) < (booking.capacity_litres ?? 0)) reason = 'Vehicle is too small for this booking'
+      else if (!(vehicle.supported_services ?? []).includes(booking.service_code)) reason = 'Vehicle does not support this service'
+      else if (assignedVehicles.has(vehicle.id) && vehicle.id !== booking.vehicle_id) reason = 'Vehicle is already assigned'
+      else if (!driver) reason = 'No approved driver is available'
+      else if (!driver.is_active || !driver.is_online || driver.verification !== 'approved') reason = 'Driver is not available or verified'
+      else if (assignedDrivers.has(driver.id) && driver.id !== booking.driver_id) reason = 'Driver is already assigned'
+      const distance = driver ? distanceKm(driver.latitude, driver.longitude) : null
+      return {
+        vehicleId: vehicle.id,
+        vendorId: vendor.id,
+        driverId: driver?.id ?? null,
+        registrationNumber: vehicle.registration_number,
+        vendorName: vendor.business_name,
+        driverName: driver?.name ?? null,
+        capacityLitres: vehicle.capacity_litres ?? 0,
+        distanceKm: distance == null ? null : Math.round(distance * 10) / 10,
+        eligible: reason == null,
+        reason,
+      }
+    })
+  }).sort((left, right) => {
+    if (left.eligible !== right.eligible) return left.eligible ? -1 : 1
+    return (left.distanceKm ?? Number.POSITIVE_INFINITY) - (right.distanceKm ?? Number.POSITIVE_INFINITY)
+  })
+  response.json({ rows: options })
+})
 router.patch('/orders/:id/assignment', async (request, response) => {
   const parsed = z.object({
     vendorId: z.string().uuid().optional(),
     vehicleId: z.string().uuid().optional(),
     driverId: z.string().uuid().optional(),
+    reason: z.string().trim().max(500).optional(),
   }).refine((value) => value.vendorId || value.vehicleId || value.driverId, {
     message: 'At least one assignment is required',
   }).safeParse(request.body)
@@ -237,6 +652,7 @@ router.patch('/orders/:id/assignment', async (request, response) => {
     vendorId: parsed.data.vendorId,
     vehicleId: parsed.data.vehicleId,
     driverId: parsed.data.driverId,
+    assignmentReason: parsed.data.reason,
   })
   if (error || !data) {
     return failure(
@@ -283,6 +699,52 @@ router.patch('/orders/:id/assignment', async (request, response) => {
     })
   }
   response.json(data)
+})
+router.patch('/orders/:id/reschedule', async (request, response) => {
+  const bookingId = z.string().uuid().safeParse(request.params.id)
+  const parsed = z.object({
+    scheduledFor: z.string().datetime(),
+    reason: z.string().trim().min(2).max(500),
+  }).safeParse(request.body)
+  if (!bookingId.success || !parsed.success || new Date(parsed.data.scheduledFor).getTime() <= Date.now()) {
+    return response.status(400).json({ error: 'A valid future schedule and reason are required.' })
+  }
+  const { data, error } = await supabase.rpc('admin_reschedule_booking', {
+    p_booking_id: bookingId.data,
+    p_actor_id: request.authUser!.id,
+    p_scheduled_for: parsed.data.scheduledFor,
+    p_reason: parsed.data.reason,
+  })
+  if (error || !data) {
+    const message = error?.message ?? ''
+    const missing = message.includes('BOOKING_NOT_FOUND')
+    const status = missing
+      ? 404
+      : message.includes('ADMIN_ACCESS_REQUIRED')
+        ? 403
+        : /BOOKING_CANNOT_BE_RESCHEDULED|RESCHEDULE_TIME_INVALID|RESCHEDULE_REASON_REQUIRED/.test(message)
+          ? 409
+          : error ? 500 : 409
+    return failure(
+      response,
+      status,
+      missing ? 'Booking not found.' : 'The booking cannot be rescheduled in its current state.',
+      'adminExtended.reschedule_failed',
+      error,
+    )
+  }
+  emitRealtime('booking.updated', {
+    bookingId: data.id,
+    status: data.status,
+    scheduledFor: data.scheduled_for,
+  }, data.customer_id)
+  void notifyCustomerOfBookingStatus(data.id, 'rescheduled')
+  response.json({
+    id: data.id,
+    reference: data.reference,
+    status: data.status,
+    scheduled_for: data.scheduled_for,
+  })
 })
 router.get('/orders/:id/driver-contact', async (request, response) => {
   const parsedId = z.string().uuid().safeParse(request.params.id)
@@ -424,9 +886,9 @@ router.patch('/enquiries/:id', async (request, response) => {
 router.post('/services', async (request, response) => { const parsed = z.object({ code: z.string().min(2), name: z.string().min(2), description: z.string().optional(), basePricePaise: z.number().int().nonnegative(), isActive: z.boolean().default(true), effectiveFrom: z.string().date().optional(), effectiveTo: z.string().date().optional(), capacityOptions: z.array(z.string().min(1).max(100)).max(50).optional(), detailOptions: z.array(z.string().min(1).max(200)).max(50).optional(), waterTypeOptions: z.array(z.string().min(1).max(100)).max(50).optional(), tankerCountOptions: z.array(z.string().regex(/^[1-5]$/)).max(5).optional(), optionSurchargesPaise: optionSurchargesPaiseSchema }).refine((value) => !value.effectiveFrom || !value.effectiveTo || value.effectiveFrom <= value.effectiveTo, { message: 'Effective date range is invalid' }).safeParse(request.body); if (!parsed.success) return response.status(400).json({ error: 'Invalid service pricing', details: parsed.error.flatten() }); const { data, error } = await supabase.from('service_catalog').insert({ code: parsed.data.code, name: parsed.data.name, description: parsed.data.description ?? null, base_price_paise: parsed.data.basePricePaise, is_active: parsed.data.isActive, updated_by: request.authUser!.id, config: { effectiveFrom: parsed.data.effectiveFrom, effectiveTo: parsed.data.effectiveTo, capacityOptions: parsed.data.capacityOptions, detailOptions: parsed.data.detailOptions, waterTypeOptions: parsed.data.waterTypeOptions, tankerCountOptions: parsed.data.tankerCountOptions, optionSurchargesPaise: parsed.data.optionSurchargesPaise } }).select().single(); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400); await invalidateCatalog('customer.services', 'vendor.services.base'); response.status(201).json(data) })
 router.patch('/services/:id/pricing', async (request, response) => { const parsed = z.object({ effectiveFrom: z.string().date().optional(), effectiveTo: z.string().date().optional(), basePricePaise: z.number().int().nonnegative().optional(), capacityOptions: z.array(z.string().min(1).max(100)).max(50).optional(), detailOptions: z.array(z.string().min(1).max(200)).max(50).optional(), waterTypeOptions: z.array(z.string().min(1).max(100)).max(50).optional(), tankerCountOptions: z.array(z.string().regex(/^[1-5]$/)).max(5).optional(), optionSurchargesPaise: optionSurchargesPaiseSchema }).refine((value) => !value.effectiveFrom || !value.effectiveTo || value.effectiveFrom <= value.effectiveTo, { message: 'Effective date range is invalid' }).safeParse(request.body); if (!parsed.success) return response.status(400).json({ error: 'Invalid pricing dates' }); const { data: current, error: currentError } = await supabase.from('service_catalog').select('config').eq('id', request.params.id).maybeSingle(); if (currentError) return databaseFailure(response, 'adminExtended.pricing_lookup_failed', currentError, 500); if (!current) return response.status(404).json({ error: 'Service not found' }); const optionKeys = ['capacityOptions', 'detailOptions', 'waterTypeOptions', 'tankerCountOptions', 'optionSurchargesPaise'] as const; const update: Record<string, unknown> = { updated_by: request.authUser!.id, config: { ...(current.config ?? {}), effectiveFrom: parsed.data.effectiveFrom ?? current.config?.effectiveFrom, effectiveTo: parsed.data.effectiveTo ?? current.config?.effectiveTo, ...Object.fromEntries(optionKeys.filter((key) => parsed.data[key] !== undefined).map((key) => [key, parsed.data[key]])) } }; if (parsed.data.basePricePaise !== undefined) update.base_price_paise = parsed.data.basePricePaise; const { data, error } = await supabase.from('service_catalog').update(update).eq('id', request.params.id).select().maybeSingle(); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400); if (!data) return response.status(404).json({ error: 'Service not found' }); await invalidateCatalog('customer.services', 'vendor.services.base'); response.json(data) })
 router.patch('/services/:id', async (request, response) => { const parsed = z.object({ name: z.string().min(2).optional(), description: z.string().optional(), basePricePaise: z.number().nonnegative().optional(), isActive: z.boolean().optional(), capacityOptions: z.array(z.string().min(1).max(100)).max(50).optional(), detailOptions: z.array(z.string().min(1).max(200)).max(50).optional(), waterTypeOptions: z.array(z.string().min(1).max(100)).max(50).optional(), tankerCountOptions: z.array(z.string().regex(/^[1-5]$/)).max(5).optional(), optionSurchargesPaise: optionSurchargesPaiseSchema }).safeParse(request.body); if (!parsed.success) return response.status(400).json({ error: 'Invalid service', details: parsed.error.flatten() }); const update: Record<string, unknown> = { updated_by: request.authUser!.id }; if (parsed.data.name) update.name = parsed.data.name; if (parsed.data.description !== undefined) update.description = parsed.data.description; if (parsed.data.basePricePaise !== undefined) update.base_price_paise = parsed.data.basePricePaise; if (parsed.data.isActive !== undefined) update.is_active = parsed.data.isActive; const optionKeys = ['capacityOptions', 'detailOptions', 'waterTypeOptions', 'tankerCountOptions', 'optionSurchargesPaise'] as const; if (optionKeys.some((key) => parsed.data[key] !== undefined)) { const { data: current, error: currentError } = await supabase.from('service_catalog').select('config').eq('id', request.params.id).single(); if (currentError) return databaseFailure(response, 'adminExtended.pricing_lookup_failed', currentError, 500); update.config = { ...(current?.config ?? {}), ...Object.fromEntries(optionKeys.filter((key) => parsed.data[key] !== undefined).map((key) => [key, parsed.data[key]])) }; } const { data, error } = await supabase.from('service_catalog').update(update).eq('id', request.params.id).select().single(); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400); await invalidateCatalog('customer.services', 'vendor.services.base'); response.json(data) })
- router.get('/payments', async (request, response) => { const page = Math.max(1, Number(request.query.page ?? 1)); const pageSize = Math.min(100, Math.max(1, Number(request.query.pageSize ?? 50))); let query = supabase.from('payments').select('*', { count: 'exact' }); if (request.query.attention === '1' || request.query.attention === 'true') query = query.in('reconciliation_note', [...ATTENTION_NOTES]); const { data, error, count } = await query.order('created_at', { ascending: false }).range((page - 1) * pageSize, page * pageSize - 1); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 500); response.json({ rows: data ?? [], page, pageSize, total: count ?? 0 }) })
-router.get('/payments/:id', async (request, response) => { const { data, error } = await supabase.from('payments').select('*').eq('id', request.params.id).maybeSingle(); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 500); if (!data) return response.status(404).json({ error: 'Payment not found' }); response.json(data) })
- router.get('/payouts', async (request, response) => { const page = Math.max(1, Number(request.query.page ?? 1)); const pageSize = Math.min(100, Math.max(1, Number(request.query.pageSize ?? 50))); const { data, error, count } = await supabase.from('vendor_payouts').select('*', { count: 'exact' }).order('created_at', { ascending: false }).range((page - 1) * pageSize, page * pageSize - 1); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 500); response.json({ rows: data ?? [], page, pageSize, total: count ?? 0 }) })
+  router.get('/payments', async (request, response) => { const page = Math.max(1, Number(request.query.page ?? 1)); const pageSize = Math.min(100, Math.max(1, Number(request.query.pageSize ?? 50))); let query = supabase.from('payments').select('id,booking_id,provider,provider_order_id,provider_payment_id,amount_paise,currency,status,method,refunded_paise,captured_at,reconciliation_note,created_at', { count: 'exact' }); if (request.query.attention === '1' || request.query.attention === 'true') query = query.in('reconciliation_note', [...ATTENTION_NOTES]); const { data, error, count } = await query.order('created_at', { ascending: false }).range((page - 1) * pageSize, page * pageSize - 1); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 500); response.json({ rows: data ?? [], page, pageSize, total: count ?? 0 }) })
+ router.get('/payments/:id', async (request, response) => { const { data, error } = await supabase.from('payments').select('id,booking_id,provider,provider_order_id,provider_payment_id,amount_paise,currency,status,method,refunded_paise,captured_at,reconciliation_note,created_at').eq('id', request.params.id).maybeSingle(); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 500); if (!data) return response.status(404).json({ error: 'Payment not found' }); response.json(data) })
+ router.get('/payouts', async (request, response) => { const page = Math.max(1, Number(request.query.page ?? 1)); const pageSize = Math.min(100, Math.max(1, Number(request.query.pageSize ?? 50))); const { data, error, count } = await supabase.from('vendor_payouts').select('id,vendor_id,amount,status,period_start,period_end,provider_reference,created_at,updated_at', { count: 'exact' }).order('created_at', { ascending: false }).range((page - 1) * pageSize, page * pageSize - 1); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 500); response.json({ rows: data ?? [], page, pageSize, total: count ?? 0 }) })
 router.patch('/payouts/:id/status', async (request, response) => { const parsed = z.object({ status: z.enum(['pending', 'processing', 'paid', 'failed']) }).safeParse(request.body); if (!parsed.success) return response.status(400).json({ error: 'Invalid payout status' }); const { data, error } = await supabase.from('vendor_payouts').update({ status: parsed.data.status, updated_at: new Date().toISOString() }).eq('id', request.params.id).select('*, vendors(owner_profile_id)').single(); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400); const ownerId = (data as { vendors?: { owner_profile_id?: string } }).vendors?.owner_profile_id; if (ownerId) await supabase.from('notifications').insert({ recipient_id: ownerId, event_type: 'payout_updated', title: 'Payout status updated', payload: { payoutId: request.params.id, status: parsed.data.status } }); response.json(data) })
 router.post('/payouts/settle', async (request, response) => { const parsed = z.object({ from: z.string().date(), to: z.string().date(), vendorShareRate: z.number().positive().max(1).default(DEFAULT_VENDOR_SHARE_RATE) }).safeParse(request.body); if (!parsed.success) return response.status(400).json({ error: 'Invalid payout period' }); const from = `${parsed.data.from}T00:00:00.000Z`; const to = `${parsed.data.to}T23:59:59.999Z`; const { data: bookings, error: bookingError } = await supabase.from('bookings').select('id,vendor_id,quoted_amount_paise').eq('status', 'delivered').is('settled_payout_id', null).gte('updated_at', from).lte('updated_at', to).not('vendor_id', 'is', null); if (bookingError) return databaseFailure(response, 'adminExtended.settlement_lookup_failed', bookingError, 500); const payouts = buildVendorPayouts(bookings ?? [], parsed.data.vendorShareRate, { from: parsed.data.from, to: parsed.data.to }); if (!payouts.length) return response.status(201).json({ payouts: [], vendorShareRate: parsed.data.vendorShareRate }); const { data, error } = await supabase.rpc('record_vendor_payouts', { p_payouts: payouts }); if (error) return databaseFailure(response, 'adminExtended.settlement_failed', error, 409, 'Payouts could not be recorded. Check the period and try again.'); response.status(201).json({ payouts: data ?? [], vendorShareRate: parsed.data.vendorShareRate }) })
 router.get('/complaints', async (request, response) => { const page = Math.max(1, Number(request.query.page ?? 1)); const pageSize = Math.min(100, Math.max(1, Number(request.query.pageSize ?? 50))); const { data, error, count } = await supabase.from('complaints').select('*', { count: 'exact' }).order('created_at', { ascending: false }).range((page - 1) * pageSize, page * pageSize - 1); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 500); response.json({ rows: data ?? [], page, pageSize, total: count ?? 0 }) })

@@ -30,6 +30,7 @@ import analyticsRoutes from './routes/analytics.js'
 import partnerRoutes from './routes/partner.js'
 import adminAccessRoutes from './routes/adminAccess.js'
 import adminNotificationRoutes from './routes/adminNotifications.js'
+import adminWhatsAppWebhookRoutes from './routes/adminWhatsAppWebhook.js'
 import deviceRoutes from './routes/devices.js'
 import dispatcherNotificationRoutes from './routes/dispatcherNotifications.js'
 import publicTrackingRoutes from './routes/publicTracking.js'
@@ -37,6 +38,7 @@ import serviceEnquiryRoutes from './routes/serviceEnquiries.js'
 import configRoutes from './routes/config.js'
 import { errorHandler } from './middleware/errors.js'
 import { startBackgroundJobs } from './services/jobs.js'
+import { syncAdminNotificationConfiguration } from './services/adminNotifications.js'
 import { supabase } from './supabase.js'
 import { setRealtimeServer } from './services/realtime.js'
 import { socketIoTransportOptions } from './services/socketIoOptions.js'
@@ -91,9 +93,8 @@ app.use(helmet({
   },
 })); app.use((_request, response, next) => { response.setHeader('Permissions-Policy', 'camera=(self), geolocation=(self), microphone=(), payment=(self)'); next() }); app.use(cors(corsOptions)); app.use(compression()); app.use(rateLimit({ windowMs: 60_000, limit: 120, store: rateLimitStoreFor(redis), passOnStoreError: true, skip: (request) => request.path === '/health' || request.path === '/health/ready' || (request.method === 'GET' && !request.path.startsWith('/api/') && !request.path.startsWith('/socket.io')) })); app.use(express.json({ limit: '2mb', verify: (request, _response, buffer) => {
   const originalUrl = (request as typeof request & { originalUrl?: string }).originalUrl
-  if (
-    originalUrl === '/api/payment/razorpay/webhook'
-  ) {
+  const requestPath = originalUrl?.split('?')[0]?.replace(/\/+$/, '')
+  if (requestPath === '/api/payment/razorpay/webhook' || requestPath === '/api/webhooks/whatsapp') {
     (request as typeof request & { rawBody?: Buffer }).rawBody = Buffer.from(buffer)
   }
 } }))
@@ -102,7 +103,7 @@ app.use(createHealthRouter({ redisConfigured: Boolean(config.REDIS_URL) }))
 app.use('/api/config', configRoutes); app.use('/api/auth', authRoutes); app.use('/api/devices', deviceRoutes); app.use('/api/dispatcher', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), dispatcherNotificationRoutes); app.use('/api/public', publicTrackingRoutes); app.use('/api/service-enquiries', serviceEnquiryRoutes); app.use('/api/customer', customerRoutes); app.use('/api/customer', customerExtendedRoutes); app.use('/api/customer', multiServiceCustomerRoutes); app.use('/api/vendor', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), vendorRoutes); app.use('/api/vendor', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), vendorExtendedRoutes); app.use('/api/vendor', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), multiServiceVendorRoutes); app.use('/api/driver', driverRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminExtendedRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), multiServiceAdminRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminSmsTemplateRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminWhatsAppTemplateRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminEmailTemplateRoutes);
 app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminNotificationRoutes);
 app.use('/api/admin-access', adminAccessRoutes);
-app.use('/api/payment', paymentRoutes); app.use('/api/uploads', uploadRoutes); app.use('/api/support', supportRoutes); app.use('/api/analytics', analyticsRoutes); app.use('/api/partner', partnerRoutes); app.use(errorHandler)
+app.use('/api/payment', paymentRoutes); app.use('/api/uploads', uploadRoutes); app.use('/api/support', supportRoutes); app.use('/api/analytics', analyticsRoutes); app.use('/api/partner', partnerRoutes); app.use('/api/webhooks/whatsapp', adminWhatsAppWebhookRoutes); app.use(errorHandler)
 if (serveFrontend) app.use(express.static(frontendDist, { index: 'index.html', setHeaders: (response, filePath) => {
   if (filePath.endsWith('index.html')) {
     response.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate')
@@ -239,6 +240,7 @@ io.on('connection', (socket) => {
   })
 })
 setRealtimeServer(io)
+await syncAdminNotificationConfiguration()
 const stopBackgroundJobs = startBackgroundJobs()
 const shutdown = (signal: string) => {
   logger.info('server.shutdown', { signal })

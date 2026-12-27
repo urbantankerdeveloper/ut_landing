@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import express, { Router } from 'express'
-import { requireAuth, requireRole } from '../middleware/auth.js'
+import { requireAdminScope, requireAuth, requireRole } from '../middleware/auth.js'
 import { config } from '../config.js'
 import { logger } from '../lib/logger.js'
 import { supabase } from '../supabase.js'
@@ -13,7 +13,7 @@ import {
 
 const router = Router()
 const legacyRouterAuth = (request: express.Request, response: express.Response, next: express.NextFunction) => config.featureFlags.AUTH_MOUNT_ONCE ? next() : requireAuth(request, response, next)
-router.use('/email-templates', legacyRouterAuth, requireRole('admin'))
+router.use('/email-templates', legacyRouterAuth, requireRole('admin'), requireAdminScope('super_admin'))
 
 const templateKeys = Object.keys(emailTemplateVariables) as [EmailTemplateKey, ...EmailTemplateKey[]]
 const keySchema = z.enum(templateKeys)

@@ -87,6 +87,11 @@ import { config } from '../config.js'
 const CHALLENGE = '11111111-1111-4111-8111-111111111111'
 const EMAIL_CHALLENGE = '22222222-2222-4222-8222-222222222222'
 const PHONE = '9876543210'
+const MFA_SESSION_ID = '33333333-3333-4333-8333-333333333333'
+const MFA_ACCESS_TOKEN = `eyJhbGciOiJub25lIn0.${Buffer.from(JSON.stringify({
+  session_id: MFA_SESSION_ID,
+  exp: Math.floor(Date.now() / 1000) + 3600,
+})).toString('base64url')}.signature`
 
 function buildApp() {
   const app = express()
@@ -171,6 +176,7 @@ describe('POST /login admin access approval', () => {
   const adminProfile = {
     id: 'user-1',
     role: 'admin',
+    admin_role: 'operations',
     full_name: 'Admin User',
     username: 'admin.user',
     phone_e164: '+919876543210',
@@ -179,6 +185,7 @@ describe('POST /login admin access approval', () => {
     theme_mode: 'system',
     selfie_required: false,
     approval_status: 'approved',
+    is_active: true,
   }
 
   beforeEach(() => {
@@ -258,11 +265,14 @@ describe('POST /login admin access approval', () => {
     expect(response.body.user.role).toBe('admin')
   })
 
-  it('does not perform the new approval check when the feature flag is off', async () => {
+  it('still checks active status when the approval feature flag is off', async () => {
     config.featureFlags.admin_approval_required_enabled = false
     mocks.respond.mockImplementation((table, ops) => {
       if (table === 'profiles' && ops[ops.length - 1]?.name === 'single') {
         return { data: adminProfile, error: null }
+      }
+      if (table === 'profiles' && ops[ops.length - 1]?.name === 'maybeSingle') {
+        return { data: { is_active: false }, error: null }
       }
       return { data: null, error: null }
     })
@@ -272,16 +282,16 @@ describe('POST /login admin access approval', () => {
       password: 'correct-password',
     })
 
-    expect(response.status).toBe(200)
-    expect(response.body.user.role).toBe('admin')
-    expect(mocks.respond.mock.calls.filter(([table]) => table === 'profiles')).toHaveLength(1)
+    expect(response.status).toBe(403)
+    expect(response.body.code).toBe('ADMIN_ACCESS_DEACTIVATED')
   })
 })
 
-describe.each(['/refresh', '/mobile-refresh'])('%s admin access approval', (path) => {
-  const adminProfile = {
+describe('POST /login admin email MFA', () => {
+  const superAdminProfile = {
     id: 'user-1',
     role: 'admin',
+    admin_role: 'super_admin',
     full_name: 'Admin User',
     username: 'admin.user',
     phone_e164: '+919876543210',
@@ -290,15 +300,178 @@ describe.each(['/refresh', '/mobile-refresh'])('%s admin access approval', (path
     theme_mode: 'system',
     selfie_required: false,
     approval_status: 'approved',
+    admin_approval_status: 'approved',
+    is_active: true,
+  }
+
+  beforeEach(() => {
+    mocks.respond.mockImplementation((table, ops) => {
+      if (table === 'email_otp_challenges' && ops.some((op) => op.name === 'insert')) {
+        return { data: { id: EMAIL_CHALLENGE }, error: null }
+      }
+      if (table !== 'profiles') return { data: null, error: null }
+      if (ops[ops.length - 1]?.name === 'single') return { data: superAdminProfile, error: null }
+      if (ops[ops.length - 1]?.name === 'maybeSingle') {
+        return { data: { admin_approval_status: 'approved', is_active: true }, error: null }
+      }
+      return { data: null, error: null }
+    })
+    mocks.signInWithPassword.mockResolvedValue({
+      data: {
+        session: { access_token: 'first-factor-access', refresh_token: 'first-factor-refresh' },
+        user: { id: 'user-1', email: 'admin@example.com' },
+      },
+      error: null,
+    })
+  })
+
+  it('returns an MFA challenge without exposing first-factor tokens', async () => {
+    const response = await request(buildApp()).post('/login').send({
+      email: 'admin@example.com',
+      password: 'correct-password',
+    })
+
+    expect(response.status).toBe(202)
+    expect(response.body).toMatchObject({
+      mfaRequired: true,
+      challengeId: EMAIL_CHALLENGE,
+      emailHint: 'a***@example.com',
+    })
+    expect(response.body).not.toHaveProperty('accessToken')
+    expect(response.body).not.toHaveProperty('refreshToken')
+    expect(response.headers['set-cookie']).toBeUndefined()
+    expect(mocks.respond).toHaveBeenCalledWith('email_otp_challenges', expect.arrayContaining([
+      expect.objectContaining({
+        name: 'insert',
+        args: [expect.objectContaining({ purpose: 'admin_mfa', user_id: 'user-1' })],
+      }),
+    ]))
+  })
+
+  it('issues a session only after the admin MFA code is verified', async () => {
+    mocks.verifyOtp.mockResolvedValue({
+      data: {
+        session: { access_token: MFA_ACCESS_TOKEN, refresh_token: 'refresh-token' },
+        user: { id: 'user-1', email: 'admin@example.com' },
+      },
+      error: null,
+    })
+    mocks.rpc.mockImplementation(async (procedure: string) => {
+      if (procedure === 'consume_admin_mfa_otp_attempt') {
+        return { data: [{ otp_hash: hashOtp('654321'), email: 'admin@example.com', user_id: 'user-1' }], error: null }
+      }
+      if (procedure === 'auth_user_by_email') {
+        return { data: [{ id: 'user-1', email_confirmed: true }], error: null }
+      }
+      return { data: null, error: null }
+    })
+    mocks.respond.mockImplementation((table, ops) => {
+      if (table === 'profiles' && ops[ops.length - 1]?.name === 'single') {
+        return { data: superAdminProfile, error: null }
+      }
+      if (table === 'profiles' && ops[ops.length - 1]?.name === 'maybeSingle') {
+        return { data: { admin_approval_status: 'approved', is_active: true }, error: null }
+      }
+      if (table === 'email_otp_challenges' && ops[ops.length - 1]?.name === 'maybeSingle') {
+        return { data: { id: EMAIL_CHALLENGE }, error: null }
+      }
+      return { data: null, error: null }
+    })
+
+    const response = await request(buildApp()).post('/email/admin-mfa/verify-otp').send({
+      challengeId: EMAIL_CHALLENGE,
+      otp: '654321',
+    })
+
+    expect(response.status).toBe(200)
+    expect(response.body).toMatchObject({
+      accessToken: MFA_ACCESS_TOKEN,
+      user: { role: 'admin', adminRole: 'super_admin' },
+    })
+    expect(mocks.respond).toHaveBeenCalledWith('admin_mfa_sessions', expect.arrayContaining([
+      expect.objectContaining({
+        name: 'insert',
+        args: [expect.objectContaining({ session_id: MFA_SESSION_ID, user_id: 'user-1' })],
+      }),
+    ]))
+  })
+})
+
+describe('legacy email OTP admin sign-in restrictions', () => {
+  it('does not issue a passwordless sign-in code to admin accounts', async () => {
+    mocks.rpc.mockResolvedValue({
+      data: [{ id: 'user-1', email_confirmed: true }],
+      error: null,
+    })
+    mocks.respond.mockImplementation((table, ops) => {
+      if (table === 'profiles' && ops[ops.length - 1]?.name === 'maybeSingle') {
+        return { data: { role: 'admin' }, error: null }
+      }
+      return { data: null, error: null }
+    })
+
+    const response = await request(buildApp()).post('/email/request-otp').send({
+      email: 'admin@example.com',
+    })
+
+    expect(response.status).toBe(403)
+    expect(mocks.respond).not.toHaveBeenCalledWith('email_otp_challenges', expect.anything())
+  })
+
+  it('rejects an already-issued legacy sign-in code for an admin account', async () => {
+    mocks.rpc.mockResolvedValue({
+      data: [{ otp_hash: hashOtp('654321'), purpose: 'sign_in', user_id: 'user-1' }],
+      error: null,
+    })
+    mocks.respond.mockImplementation((table, ops) => {
+      if (table === 'profiles' && ops[ops.length - 1]?.name === 'maybeSingle') {
+        return {
+          data: {
+            id: 'user-1',
+            role: 'admin',
+            phone_verified: true,
+            phone_verified_at: '2026-01-01T00:00:00.000Z',
+          },
+          error: null,
+        }
+      }
+      return { data: null, error: null }
+    })
+
+    const response = await request(buildApp()).post('/email/verify-otp').send({
+      challengeId: EMAIL_CHALLENGE,
+      email: 'admin@example.com',
+      otp: '654321',
+    })
+
+    expect(response.status).toBe(403)
+    expect(response.body.error).toContain('password and email verification')
+    expect(mocks.generateLink).not.toHaveBeenCalled()
+  })
+})
+
+describe.each(['/refresh', '/mobile-refresh'])('%s admin access approval', (path) => {
+  const adminProfile = {
+    id: 'user-1',
+    role: 'admin',
+    admin_role: 'operations',
+    full_name: 'Admin User',
+    username: 'admin.user',
+    phone_e164: '+919876543210',
+    phone_verified: true,
+    phone_verified_at: '2026-01-01T00:00:00.000Z',
+    theme_mode: 'system',
+    selfie_required: false,
+    approval_status: 'approved',
+    is_active: true,
   }
 
   beforeEach(() => {
     config.featureFlags.admin_approval_required_enabled = true
     mocks.respond.mockImplementation((table, ops) => {
       if (table !== 'profiles') return { data: null, error: null }
-      const approvalStatusQuery = ops.some((op) =>
-        op.name === 'select' && String(op.args[0]).includes('admin_approval_status'),
-      )
+      const profileSelect = ops.find((op) => op.name === 'select')?.args[0]
+      const approvalStatusQuery = profileSelect === 'admin_approval_status,is_active'
       return {
         data: approvalStatusQuery
           ? { admin_approval_status: 'approved' }
@@ -314,9 +487,8 @@ describe.each(['/refresh', '/mobile-refresh'])('%s admin access approval', (path
   ])('blocks a %s administrator from refreshing a session', async (status, code, message) => {
     mocks.respond.mockImplementation((table, ops) => {
       if (table !== 'profiles') return { data: null, error: null }
-      const approvalStatusQuery = ops.some((op) =>
-        op.name === 'select' && String(op.args[0]).includes('admin_approval_status'),
-      )
+      const profileSelect = ops.find((op) => op.name === 'select')?.args[0]
+      const approvalStatusQuery = profileSelect === 'admin_approval_status,is_active'
       return {
         data: approvalStatusQuery
           ? { admin_approval_status: status }
