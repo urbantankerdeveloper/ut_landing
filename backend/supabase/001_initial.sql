@@ -5106,3 +5106,14 @@ alter table public.profiles
   add constraint profiles_admin_role_check
   check (admin_role is null or admin_role in ('super_admin', 'operations', 'finance'));
 
+-- ===== Consolidated profile avatar and driver proximity notification changes =====
+alter table public.bookings
+  add column if not exists driver_nearby_notified_at timestamptz;
+
+alter table public.profiles
+  add column if not exists avatar_path text;
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('profile-avatars', 'profile-avatars', false, 3145728, array['image/jpeg'])
+on conflict (id) do nothing;
+

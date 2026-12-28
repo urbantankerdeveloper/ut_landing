@@ -19,6 +19,7 @@ import { isAllowedCorsOrigin } from '../lib/corsOrigins.js'
 import { limiterStore } from '../services/scaling.js'
 import { isPhoneVerificationRequired, isPhoneVerified, logPhoneVerificationAudit } from '../services/phoneVerification.js'
 import { invalidateAuthProfile } from '../services/authCache.js'
+import { signedProfileAvatarUrl } from '../services/profileAvatar.js'
 
 const router = Router()
 const minute = 60 * 1000
@@ -486,7 +487,7 @@ async function issueAdminMfaChallenge(response: Response, profile: ProfileRow, e
 async function adminMfaSession(request: Request, response: Response, email: string, userId: string) {
   const { data: profile, error } = await supabase
     .from('profiles')
-    .select('id,role,admin_role,admin_approval_status,is_active,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required')
+    .select('id,role,admin_role,admin_approval_status,is_active,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required,avatar_path')
     .eq('id', userId)
     .single()
   if (error || !profile) {
@@ -628,6 +629,7 @@ async function sendSignedInUser(request: Request, response: Response, session: {
   const roles = await fetchProfileRoles(response, profile.id)
   if (!roles) return
   const email = authUser.email?.endsWith('@phone.urbantanker.local') ? undefined : authUser.email ?? undefined
+  const avatarField = await profileAvatarField(profile)
   setRefreshCookie(response, session.refreshToken)
   return response.json({
     accessToken: session.accessToken,
@@ -643,6 +645,7 @@ async function sendSignedInUser(request: Request, response: Response, session: {
       themeMode: profile.theme_mode ?? 'system',
       selfieRequired: profile.selfie_required === true,
       ...phoneProfileFields(profile),
+      ...avatarField,
     },
   })
 }
@@ -658,9 +661,15 @@ type ProfileRow = {
   phone_verified_at: string | null
   theme_mode: string | null
   selfie_required: boolean | null
+  avatar_path?: string | null
   approval_status: string | null
   admin_approval_status?: string | null
   is_active?: boolean | null
+}
+
+async function profileAvatarField(profile: Pick<ProfileRow, 'avatar_path'>) {
+  const avatarUrl = await signedProfileAvatarUrl(profile.avatar_path)
+  return avatarUrl ? { avatarUrl } : {}
 }
 
 function blockUnapprovedAdminAccess(response: Response, profile: Pick<ProfileRow, 'role' | 'admin_role'> & { admin_approval_status?: string | null; is_active?: boolean | null }) {
@@ -836,7 +845,7 @@ router.post('/guest/verify-otp', async (request, response) => {
   if (parsed.data.challengeId) {
     const { data: matchedProfile, error: profileLookupError } = await supabase
       .from('profiles')
-      .select('id,role,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required')
+      .select('id,role,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required,avatar_path')
       .eq('phone_e164', phone)
       .maybeSingle()
     if (profileLookupError) {
@@ -855,7 +864,7 @@ router.post('/guest/verify-otp', async (request, response) => {
           .from('profiles')
           .update({ phone_verified: true, phone_verified_at: new Date().toISOString() })
           .eq('id', profile.id)
-          .select('id,role,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required')
+          .select('id,role,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required,avatar_path')
           .single()
         if (verifyProfileError || !verifiedProfile) {
           logFailure('guest.profile_verify_failed', response.locals.requestId, verifyProfileError?.message)
@@ -908,6 +917,7 @@ router.post('/guest/verify-otp', async (request, response) => {
           themeMode: profile.theme_mode ?? 'system',
           selfieRequired: profile.selfie_required === true,
           ...phoneProfileFields(profile),
+          ...(await profileAvatarField(profile)),
         },
       })
     }
@@ -1178,7 +1188,7 @@ router.post('/phone/verify-otp', phoneOtpVerifyLimit, async (request, response) 
 
   const { data: matchedProfile, error: lookupError } = await supabase
     .from('profiles')
-    .select('id,role,admin_role,admin_approval_status,is_active,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required')
+    .select('id,role,admin_role,admin_approval_status,is_active,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required,avatar_path')
     .eq('phone_e164', phone)
     .maybeSingle()
   if (lookupError) {
@@ -1244,6 +1254,7 @@ router.post('/phone/verify-otp', phoneOtpVerifyLimit, async (request, response) 
       themeMode: profile.theme_mode ?? 'system',
       selfieRequired: profile.selfie_required === true,
       ...phoneProfileFields(profile),
+      ...(await profileAvatarField(profile)),
     },
   })
 })
@@ -1337,7 +1348,7 @@ router.post('/email/verify-otp', emailOtpVerifyLimit, async (request, response) 
   if (row.user_id) {
     const { data: profile, error: profileError } = await supabase
       .from('profiles')
-      .select('id,role,admin_role,admin_approval_status,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required,approval_status')
+      .select('id,role,admin_role,admin_approval_status,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required,approval_status,avatar_path')
       .eq('id', row.user_id)
       .maybeSingle()
     if (profileError) {
@@ -1529,7 +1540,7 @@ router.post('/login', loginLimit, loginAccountLimit, async (request, response) =
     }
     return response.status(401).json({ error: 'Invalid credentials' })
   }
-  const { data: profile, error: profileError } = await supabase.from('profiles').select('id,role,admin_role,admin_approval_status,is_active,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required,approval_status').eq('id', data.user.id).single()
+  const { data: profile, error: profileError } = await supabase.from('profiles').select('id,role,admin_role,admin_approval_status,is_active,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required,approval_status,avatar_path').eq('id', data.user.id).single()
   if (profileError || !profile) return response.status(403).json({ error: 'Account profile is unavailable.' })
   const adminProfile = profile as ProfileRow
   if (!(await adminAccessAllowed(response, adminProfile))) return
@@ -1548,7 +1559,7 @@ router.post('/login', loginLimit, loginAccountLimit, async (request, response) =
   if (!roles) return
   setRefreshCookie(response, data.session.refresh_token)
   const publicEmail = data.user.email?.endsWith('@phone.urbantanker.local') ? undefined : data.user.email
-  const user = { id: data.user.id, email: publicEmail, username: profile.username ?? username ?? publicEmail, name: profile.full_name ?? publicEmail, role: profile.role ?? 'customer', roles, ...(profile.role === 'admin' ? { adminRole: profile.admin_role } : {}), themeMode: profile.theme_mode ?? 'system', selfieRequired: profile.selfie_required === true, ...phoneProfileFields(profile as ProfileRow) }
+  const user = { id: data.user.id, email: publicEmail, username: profile.username ?? username ?? publicEmail, name: profile.full_name ?? publicEmail, role: profile.role ?? 'customer', roles, ...(profile.role === 'admin' ? { adminRole: profile.admin_role } : {}), themeMode: profile.theme_mode ?? 'system', selfieRequired: profile.selfie_required === true, ...phoneProfileFields(profile as ProfileRow), ...(await profileAvatarField(profile as ProfileRow)) }
   return response.json({ accessToken: data.session.access_token, ...refreshTokenForClient(request.header('x-client-platform'), data.session.refresh_token), user })
 })
 
@@ -1600,7 +1611,7 @@ router.post('/select-role', requireAuth, async (request, response) => {
     .from('profiles')
     .update({ role: parsed.data })
     .eq('id', userId)
-    .select('id,role,admin_role,admin_approval_status,is_active,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required,approval_status')
+    .select('id,role,admin_role,admin_approval_status,is_active,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required,approval_status,avatar_path')
     .single()
   if (profileError || !profile) {
     logFailure('auth.role_select_update_failed', response.locals.requestId, profileError?.message)
@@ -1627,6 +1638,7 @@ router.post('/select-role', requireAuth, async (request, response) => {
       themeMode: currentProfile.theme_mode ?? 'system',
       selfieRequired: currentProfile.selfie_required === true,
       ...phoneProfileFields(currentProfile),
+      ...(await profileAvatarField(currentProfile)),
     },
   })
 })
@@ -1903,19 +1915,19 @@ router.post('/mobile-refresh', async (request, response) => {
   if (!parsed.success) return response.status(400).json({ error: 'Refresh token required' })
   const { data, error } = await authSupabase.auth.refreshSession({ refresh_token: parsed.data.refreshToken })
   if (error || !data.session || !data.user) return response.status(401).json({ error: 'Session expired' })
-  const { data: profile, error: profileError } = await supabase.from('profiles').select('id,role,admin_role,admin_approval_status,is_active,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required,approval_status').eq('id', data.user.id).single()
+  const { data: profile, error: profileError } = await supabase.from('profiles').select('id,role,admin_role,admin_approval_status,is_active,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required,approval_status,avatar_path').eq('id', data.user.id).single()
   if (profileError || !profile) return response.status(403).json({ error: 'Account profile is unavailable.' })
   if (!(await adminAccessAllowed(response, profile as ProfileRow))) return
   const roles = await fetchProfileRoles(response, data.user.id)
   if (!roles) return
   const publicEmail = data.user.email?.endsWith('@phone.urbantanker.local') ? undefined : data.user.email
-  return response.json({ accessToken: data.session.access_token, ...refreshTokenForClient(request.header('x-client-platform'), data.session.refresh_token), user: { id: data.user.id, email: publicEmail, username: profile.username ?? publicEmail, name: profile.full_name ?? publicEmail, role: profile.role ?? 'customer', roles, ...(profile.role === 'admin' ? { adminRole: profile.admin_role } : {}), themeMode: profile.theme_mode ?? 'system', selfieRequired: profile.selfie_required === true, ...phoneProfileFields(profile as ProfileRow) } })
+  return response.json({ accessToken: data.session.access_token, ...refreshTokenForClient(request.header('x-client-platform'), data.session.refresh_token), user: { id: data.user.id, email: publicEmail, username: profile.username ?? publicEmail, name: profile.full_name ?? publicEmail, role: profile.role ?? 'customer', roles, ...(profile.role === 'admin' ? { adminRole: profile.admin_role } : {}), themeMode: profile.theme_mode ?? 'system', selfieRequired: profile.selfie_required === true, ...phoneProfileFields(profile as ProfileRow), ...(await profileAvatarField(profile as ProfileRow)) } })
 })
 
 router.get('/me', requireAuth, async (request, response) => {
   const { data: profile, error } = await supabase
     .from('profiles')
-    .select('id,role,admin_role,admin_approval_status,is_active,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required')
+    .select('id,role,admin_role,admin_approval_status,is_active,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required,avatar_path')
     .eq('id', request.authUser!.id)
     .single()
   if (error || !profile) {
@@ -1943,6 +1955,7 @@ router.get('/me', requireAuth, async (request, response) => {
         ? { phoneVerificationRequired: isPhoneVerificationRequired() }
         : {}),
       ...phoneProfileFields(profile as ProfileRow),
+      ...(await profileAvatarField(profile as ProfileRow)),
     },
   })
 })

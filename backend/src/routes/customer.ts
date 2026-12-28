@@ -21,6 +21,7 @@ import { listWindow, sendList } from '../lib/listParams.js'
 import { cachedCatalog } from '../services/catalogCache.js'
 import { limiterStore } from '../services/scaling.js'
 import { isPhoneVerificationRequired, isPhoneVerified, logPhoneVerificationAudit } from '../services/phoneVerification.js'
+import { profileAvatarBucket, profileAvatarMaxBytes, signedProfileAvatarUrl } from '../services/profileAvatar.js'
 import { authenticatedRateLimitKey, requireAuth } from '../middleware/auth.js'
 const router = Router()
 const catalogCacheControl = 'private, max-age=30, stale-while-revalidate=120'
@@ -876,7 +877,68 @@ router.get('/subscriptions', async (request, response) => {
   if (error) return databaseFailure(response, 'customer.database_error', error, 500)
   sendList(response, list, data ?? [], count)
 })
-router.get('/profile', async (request, response) => { const { data, error } = await supabase.from('profiles').select('full_name, phone_e164, phone_verified, phone_verified_at').eq('id', request.authUser!.id).single(); if (error) return databaseFailure(response, 'customer.database_error', error, 500); const accountEmail = request.authUser!.email ?? ''; response.json({ name: data.full_name, email: accountEmail.endsWith('@phone.urbantanker.local') ? '' : accountEmail, phone: String(data.phone_e164 ?? '').replace(/\D/g, '').slice(-10), phoneVerified: data.phone_verified === true || Boolean(data.phone_verified_at) }) })
+router.get('/profile', async (request, response) => { const { data, error } = await supabase.from('profiles').select('full_name, phone_e164, phone_verified, phone_verified_at, avatar_path').eq('id', request.authUser!.id).single(); if (error) return databaseFailure(response, 'customer.database_error', error, 500); const avatarUrl = await signedProfileAvatarUrl(data.avatar_path); const accountEmail = request.authUser!.email ?? ''; response.json({ name: data.full_name, email: accountEmail.endsWith('@phone.urbantanker.local') ? '' : accountEmail, phone: String(data.phone_e164 ?? '').replace(/\D/g, '').slice(-10), phoneVerified: data.phone_verified === true || Boolean(data.phone_verified_at), avatarUrl }) })
+router.post('/profile/avatar', express.raw({ type: 'image/jpeg', limit: profileAvatarMaxBytes }), async (request, response) => {
+  const userId = request.authUser!.id
+  const image = request.body
+  if (!Buffer.isBuffer(image) || !isJpeg(image)) return response.status(400).json({ error: 'Choose a JPEG profile picture.' })
+
+  const { data: current, error: lookupError } = await supabase
+    .from('profiles')
+    .select('avatar_path')
+    .eq('id', userId)
+    .maybeSingle()
+  if (lookupError) return databaseFailure(response, 'customer.profile_lookup_failed', lookupError, 500)
+  if (!current) return response.status(404).json({ error: 'Profile not found.' })
+
+  const path = `${userId}/${crypto.randomUUID()}.jpg`
+  const { error: uploadError } = await supabase.storage
+    .from(profileAvatarBucket)
+    .upload(path, image, { contentType: 'image/jpeg', upsert: false })
+  if (uploadError) {
+    logger.error('customer.profile_avatar_upload_failed', {
+      requestId: response.locals.requestId,
+      userId,
+      error: uploadError.message,
+    })
+    return response.status(500).json({ error: 'The profile picture could not be saved. Please try again.' })
+  }
+
+  let avatarUrl: string
+  try {
+    avatarUrl = (await signedProfileAvatarUrl(path))!
+  } catch (error) {
+    const { error: cleanupError } = await supabase.storage.from(profileAvatarBucket).remove([path])
+    if (cleanupError) logger.warn('customer.profile_avatar_cleanup_failed', { userId, error: cleanupError.message })
+    logger.error('customer.profile_avatar_link_failed', {
+      requestId: response.locals.requestId,
+      userId,
+      error: error instanceof Error ? error.message : 'Unknown error',
+    })
+    return response.status(500).json({ error: 'The profile picture link could not be created. Please try again.' })
+  }
+
+  const { data: updated, error: updateError } = await supabase
+    .from('profiles')
+    .update({ avatar_path: path })
+    .eq('id', userId)
+    .select('avatar_path')
+    .maybeSingle()
+  if (updateError || !updated) {
+    const { error: cleanupError } = await supabase.storage.from(profileAvatarBucket).remove([path])
+    if (cleanupError) logger.warn('customer.profile_avatar_cleanup_failed', { userId, error: cleanupError.message })
+    if (updateError) return databaseFailure(response, 'customer.profile_avatar_update_failed', updateError, 500)
+    return response.status(404).json({ error: 'Profile not found.' })
+  }
+
+  if (current.avatar_path) {
+    const { error: removeError } = await supabase.storage
+      .from(profileAvatarBucket)
+      .remove([current.avatar_path])
+    if (removeError) logger.warn('customer.profile_avatar_old_file_remove_failed', { userId, error: removeError.message })
+  }
+  response.status(201).json({ avatarUrl })
+})
 router.post('/profile/selfie', express.raw({ type: 'image/jpeg', limit: selfieMaxBytes }), async (request, response) => {
   const customerId = request.authUser!.id
   const image = request.body

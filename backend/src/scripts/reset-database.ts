@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { databasePool } from '../database.js'
@@ -12,21 +11,6 @@ if (refusal) throw new Error(`Database reset refused. ${refusal}`)
 
 const migrationPath = join(process.cwd(), 'supabase', '001_initial.sql')
 const sql = await readFile(migrationPath, 'utf8')
-const canonicalMigrationNames = [
-  '007_admin_notification_events.sql',
-  '008_admin_roles_and_email_mfa.sql',
-  '009_admin_booking_controls.sql',
-  '010_admin_notification_settings.sql',
-  '011_coupon_max_discount.sql',
-  '012_public_signup_roles.sql',
-]
-const canonicalMigrations = await Promise.all(canonicalMigrationNames.map(async (filename) => {
-  const migrationSql = await readFile(join(process.cwd(), 'supabase', 'migrations', filename), 'utf8')
-  return {
-    filename,
-    checksum: createHash('sha256').update(migrationSql).digest('hex'),
-  }
-}))
 const storagePageSize = 1000
 const storageDeleteBatchSize = 100
 
@@ -87,26 +71,6 @@ try {
     // The canonical install is long-running DDL, so it runs without the pool's statement timeout.
     await client.query('set statement_timeout = 0')
     await client.query(sql)
-    await client.query('begin')
-    try {
-      await client.query(`
-        create table if not exists public.schema_migrations (
-          filename text primary key,
-          checksum text not null,
-          applied_at timestamptz not null default now()
-        )
-      `)
-      for (const migration of canonicalMigrations) {
-        await client.query(
-          'insert into public.schema_migrations (filename, checksum) values ($1, $2)',
-          [migration.filename, migration.checksum],
-        )
-      }
-      await client.query('commit')
-    } catch (error) {
-      await client.query('rollback')
-      throw error
-    }
   } finally {
     client.release()
   }
