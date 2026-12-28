@@ -2,30 +2,40 @@ import { useState, type ReactNode } from 'react'
 import { CheckCircle2, RotateCw, XCircle } from 'lucide-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { adminAccessApi, type AdminUserRecord } from '../api/adminAccess'
-import { useFeatureFlags } from '../hooks/useFeatureFlags'
+import { useAuthStore } from '../stores/authStore'
 import { describeError } from '../utils/notify'
 
 const queryKey = ['admin', 'admin-users']
 
 export function AdminAccessRequestsScreen({ onNotice }: { onNotice: (message: string) => void }) {
   const queryClient = useQueryClient()
-  const users = useQuery({ queryKey, queryFn: adminAccessApi.admins, retry: false })
-  const featureFlags = useFeatureFlags()
+  const isSuperAdmin = useAuthStore((state) => state.user?.adminRole === 'super_admin')
+  const users = useQuery({
+    queryKey: [...queryKey, isSuperAdmin ? 'all' : 'pending'],
+    queryFn: async () => {
+      const [admins, requests] = await Promise.all([
+        isSuperAdmin ? adminAccessApi.admins() : Promise.resolve([]),
+        adminAccessApi.requests(),
+      ])
+      return [...new Map([...admins, ...requests].map((row) => [row.id, row])).values()]
+    },
+    retry: false,
+  })
   const [busyId, setBusyId] = useState<string | null>(null)
-  const approvalEnabled = featureFlags.data?.admin_approval_required_enabled === true
   const pending = users.data?.filter((item) => item.status === 'pending') ?? []
-  const approved = users.data?.filter((item) => item.kind === 'admin' && item.status === 'approved') ?? []
-  const rejected = users.data?.filter((item) => item.status === 'rejected') ?? []
+  const approved = isSuperAdmin ? users.data?.filter((item) => item.kind === 'admin' && item.status === 'approved') ?? [] : []
+  const rejected = isSuperAdmin ? users.data?.filter((item) => item.status === 'rejected') ?? [] : []
 
   async function review(item: AdminUserRecord, decision: 'approved' | 'rejected') {
     const action = decision === 'approved' ? 'Approve' : 'Reject'
-    if (!window.confirm(`${action} admin access for ${item.name}?`)) return
+    const accountType = item.role === 'driver' ? 'Driver Partner' : 'Admin'
+    if (!window.confirm(`${action} ${accountType.toLowerCase()} access for ${item.name}?`)) return
     setBusyId(item.id)
     try {
       await adminAccessApi.review(item.id, decision)
       await queryClient.invalidateQueries({ queryKey })
       onNotice(decision === 'approved'
-        ? `Admin access approved for ${item.name}.`
+        ? `${accountType} access approved for ${item.name}.`
         : `Request rejected for ${item.name}.`)
     } catch (error) {
       onNotice(describeError(error))
@@ -57,6 +67,7 @@ export function AdminAccessRequestsScreen({ onNotice }: { onNotice: (message: st
         <table className="admin-table">
           <thead><tr>
             <th scope="col">Name</th>
+            <th scope="col">Account type</th>
             <th scope="col">Email</th>
             <th scope="col">Phone</th>
             <th scope="col">Status</th>
@@ -66,6 +77,7 @@ export function AdminAccessRequestsScreen({ onNotice }: { onNotice: (message: st
           </tr></thead>
           <tbody>{records.map((item) => <tr key={`${item.kind}-${item.id}`}>
             <td><b>{item.name}</b></td>
+            <td>{item.role === 'driver' ? 'Driver Partner' : 'Admin'}</td>
             <td>{item.email}</td>
             <td>{item.phone_e164 || '—'}</td>
             <td>{item.status}{item.kind === 'admin' ? ` · ${item.is_active ? 'Active' : 'Deactivated'}` : ''}</td>
@@ -80,27 +92,22 @@ export function AdminAccessRequestsScreen({ onNotice }: { onNotice: (message: st
 
   return <section className="admin-view-panel">
     <div className="admin-panel-heading">
-      <div><p className="eyebrow">ACCESS CONTROL</p><h2>Admin Users</h2></div>
+      <div><p className="eyebrow">ACCESS CONTROL</p><h2>Admin Users & Access Requests</h2></div>
       <button className="button button-quiet" type="button" onClick={() => void users.refetch()} disabled={users.isFetching}><RotateCw size={15} /> Refresh</button>
     </div>
     {users.isLoading ? <p role="status">Loading admin users…</p>
       : users.isError ? <div role="alert"><p>{describeError(users.error)}</p><button className="button button-primary" type="button" onClick={() => void users.refetch()}>Try again</button></div>
         : <>
-          {section('Pending', pending, 'There are no pending admin requests.', (item) => item.kind === 'request' && approvalEnabled ? <>
+          {section('Pending', pending, 'There are no pending access requests.', (item) => item.kind === 'request' ? <>
             <button className="text-button" type="button" disabled={busyId !== null} onClick={() => void review(item, 'approved')}><CheckCircle2 size={14} /> Approve</button>{' '}
             <button className="text-button" type="button" disabled={busyId !== null} onClick={() => void review(item, 'rejected')}><XCircle size={14} /> Reject</button>
-          </> : item.kind === 'request' ? <span>{featureFlags.isError ? 'Approval settings could not be loaded.' : 'Approval is disabled.'}</span> : null)}
-          {section('Approved', approved, 'There are no approved admin accounts.', (item) =>
+          </> : null)}
+          {isSuperAdmin && section('Approved', approved, 'There are no approved admin accounts.', (item) =>
             <button className="text-button" type="button" disabled={busyId !== null} onClick={() => void setActive(item)}>
               {item.is_active ? 'Deactivate' : 'Reactivate'}
             </button>,
           )}
-          {section('Rejected', rejected, 'There are no rejected admin requests.', () => null)}
-          {featureFlags.isError
-            ? <p className="auth-intro" role="alert">Approval settings could not be loaded. Existing approved accounts can still be deactivated or reactivated.</p>
-            : featureFlags.isSuccess && !approvalEnabled
-              ? <p className="auth-intro">Admin approval is off. Existing approved accounts can still be deactivated or reactivated.</p>
-              : null}
+          {isSuperAdmin && section('Rejected', rejected, 'There are no rejected admin requests.', () => null)}
         </>}
   </section>
 }

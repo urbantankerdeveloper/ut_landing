@@ -1,7 +1,13 @@
 import { cachedCatalog, invalidateCatalog } from './catalogCache.js'
 import { supabase } from '../supabase.js'
 
-export type AuthProfile = { id: string; role: string; full_name: string }
+export type AuthProfile = {
+  id: string
+  role: string
+  full_name: string
+  admin_role: string | null
+  is_active: boolean | null
+}
 
 export async function getCachedAuthProfile(userId: string): Promise<AuthProfile | null> {
   return cachedCatalog<AuthProfile | null>(
@@ -9,7 +15,7 @@ export async function getCachedAuthProfile(userId: string): Promise<AuthProfile 
     async () => {
       const { data } = await supabase
         .from('profiles')
-        .select('id,role,full_name')
+        .select('id,role,full_name,admin_role,is_active')
         .eq('id', userId)
         .maybeSingle()
       return data as AuthProfile | null

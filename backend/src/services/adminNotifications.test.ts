@@ -26,7 +26,7 @@ describe('admin booking notifications', () => {
       vehicleRegistration: null,
     })
 
-    expect(content.subject).toContain('Booking confirmed')
+    expect(content.subject).toBe('New booking UT-100 confirmed')
     expect(content.text).toContain('UT-100')
     expect(content.text).toContain('Water tanker')
     expect(content.text).toContain('₹1,450')

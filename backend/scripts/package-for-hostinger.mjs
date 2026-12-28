@@ -67,12 +67,13 @@ try {
   copyFileSync(packageLockPath, join(stageDirectory, 'package-lock.json'))
   writeFileSync(join(stageDirectory, '.npmrc'), 'omit=dev\n')
   cpSync(distDirectory, join(stageDirectory, 'dist'), { recursive: true, filter: shouldIncludeDistPath })
+  cpSync(join(backendDirectory, 'templates'), join(stageDirectory, 'templates'), { recursive: true })
   const migrationsDirectory = join(backendDirectory, 'supabase', 'migrations')
   if (existsSync(migrationsDirectory)) {
     cpSync(migrationsDirectory, join(stageDirectory, 'supabase', 'migrations'), { recursive: true })
   }
   writeFileSync(join(stageDirectory, 'dist', 'server.cjs'), "import('./server.js').catch(err => { console.error('Backend startup failed:', err); process.exit(1) })\n")
-  for (const requiredPath of ['package.json', 'package-lock.json', 'dist/server.cjs']) {
+  for (const requiredPath of ['package.json', 'package-lock.json', 'dist/server.cjs', 'templates/admin_email_template.html']) {
     if (!existsSync(join(stageDirectory, requiredPath))) {
       throw new Error(`Required Hostinger package file is missing: ${requiredPath}`)
     }
@@ -102,7 +103,7 @@ try {
       stdio: 'inherit',
     })
   } else {
-    execFileSync('zip', ['-q', '-r', temporaryArchivePath, 'package.json', 'package-lock.json', 'dist'], {
+    execFileSync('zip', ['-q', '-r', temporaryArchivePath, 'package.json', 'package-lock.json', 'dist', 'templates'], {
       cwd: stageDirectory,
       stdio: 'inherit',
     })
@@ -113,7 +114,7 @@ try {
   }
   copyFileSync(temporaryArchivePath, archivePath)
   console.log(`Hostinger package created: ${archivePath}`)
-  console.log('Archive root: package.json, package-lock.json, dist/ (including dist/server.cjs)')
+  console.log('Archive root: package.json, package-lock.json, dist/, templates/')
 } finally {
   rmSync(temporaryDirectory, { recursive: true, force: true })
 }

@@ -6,7 +6,7 @@ import { failure, databaseFailure } from '../lib/httpErrors.js'
 import { logger } from '../lib/logger.js'
 import { emitParentOrderUpdate } from '../services/multiServiceOrderUpdates.js'
 import express from 'express'
-import { requireAuth, requireRole } from '../middleware/auth.js'
+import { requireAdminScope, requireAuth, requireRole } from '../middleware/auth.js'
 import { supabase } from '../supabase.js'
 import { emitRealtimeToUser, emitRealtimeToVendor } from '../services/realtime.js'
 import { sendPushNotification } from '../services/pushNotifications.js'
@@ -830,7 +830,7 @@ vendor.post('/multi-service-fulfilments/:fulfilmentId/delivery/verify', async (r
   response.json({ delivered: true, orderId: outcome.orderId })
 })
 
-admin.use(legacyRouterAuth, requireRole('admin'))
+admin.use(legacyRouterAuth, requireRole('admin'), requireAdminScope('operations'))
 
 admin.get('/multi-service-orders', async (request, response) => {
   if (!requireFeature(response) || !requireSupportedAppVersion(request, response)) return

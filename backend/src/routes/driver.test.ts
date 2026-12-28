@@ -299,6 +299,24 @@ describe('driver authentication and delivery APIs', () => {
     expect(state.queryTables).toEqual(['drivers', 'bookings'])
   })
 
+  it('broadcasts the current driver location to the admin fleet room', async () => {
+    setResults('drivers', { data: driver, error: null }, { data: null, error: null })
+
+    const response = await request(buildApp())
+      .post('/api/driver/location')
+      .send({ latitude: 12.9716, longitude: 77.5946 })
+
+    expect(response.status).toBe(201)
+    expect(state.emitRealtimeToAdmins).toHaveBeenCalledWith(
+      'driver.location.updated',
+      expect.objectContaining({
+        driverId: driver.id,
+        latitude: 12.9716,
+        longitude: 77.5946,
+      }),
+    )
+  })
+
   it('records access issues only against an active assigned delivery', async () => {
     setResults('drivers', { data: driver, error: null })
     setResults('bookings', {

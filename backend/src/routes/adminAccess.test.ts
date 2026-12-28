@@ -8,8 +8,11 @@ const mocks = vi.hoisted(() => ({
   deleteUser: vi.fn(),
   getUserById: vi.fn(),
   generateLink: vi.fn(),
+  rpc: vi.fn(),
   isEmailConfigured: vi.fn(() => true),
   sendEmail: vi.fn(),
+  adminRole: 'super_admin' as string,
+  adminActive: true,
 }))
 
 function chain(table: string, ops: Array<{ name: string; args: unknown[] }> = []): unknown {
@@ -25,7 +28,7 @@ function chain(table: string, ops: Array<{ name: string; args: unknown[] }> = []
 }
 
 vi.mock('../supabase.js', () => ({
-  supabase: { from: (table: string) => chain(table) },
+  supabase: { from: (table: string) => chain(table), rpc: (...args: unknown[]) => mocks.rpc(...args) },
   authSupabase: {
     auth: {
       admin: {
@@ -45,8 +48,20 @@ vi.mock('../middleware/auth.js', () => ({
   requireAuth: (request: object, _response: unknown, next: () => void) => {
     Object.assign(request, {
       authUser: { id: 'reviewing-admin' },
-      profile: { id: 'reviewing-admin', role: 'admin' },
+      profile: { id: 'reviewing-admin', role: 'admin', admin_role: mocks.adminRole, is_active: mocks.adminActive },
+      adminMfaVerified: true,
     })
+    next()
+  },
+  requireAdminScope: (scope: string) => (request: { profile?: { admin_role?: string; is_active?: boolean } }, response: { status: (status: number) => { json: (body: unknown) => unknown } }, next: () => void) => {
+    const role = request.profile?.admin_role
+    const allowed = scope === 'super_admin'
+      ? role === 'super_admin'
+      : ['super_admin', 'operations', 'finance'].includes(role ?? '')
+    if (!allowed || request.profile?.is_active === false) {
+      response.status(403).json({ error: 'Insufficient permissions' })
+      return
+    }
     next()
   },
   requireRole: () => (_request: unknown, _response: unknown, next: () => void) => next(),
@@ -54,6 +69,9 @@ vi.mock('../middleware/auth.js', () => ({
 vi.mock('../services/providers.js', () => ({
   isEmailConfigured: () => mocks.isEmailConfigured(),
   sendEmail: (...args: unknown[]) => mocks.sendEmail(...args),
+}))
+vi.mock('../services/authCache.js', () => ({
+  invalidateAuthProfile: vi.fn(),
 }))
 vi.mock('../services/signupEmail.js', () => ({
   adminAccessGrantedEmail: (name: string, link: string) => ({
@@ -81,6 +99,8 @@ function buildApp() {
 
 beforeEach(() => {
   config.featureFlags.admin_approval_required_enabled = false
+  mocks.adminRole = 'super_admin'
+  mocks.adminActive = true
   mocks.respond.mockReset()
   mocks.respond.mockImplementation((table, ops) => {
     const last = ops[ops.length - 1]?.name
@@ -109,6 +129,7 @@ beforeEach(() => {
   mocks.isEmailConfigured.mockReturnValue(true)
   mocks.sendEmail.mockReset()
   mocks.sendEmail.mockResolvedValue({ queued: true })
+  mocks.rpc.mockReset()
 })
 
 describe('admin access request endpoints', () => {
@@ -197,6 +218,7 @@ describe('admin access request endpoints', () => {
         name: 'upsert',
         args: [expect.objectContaining({
           role: 'admin',
+          admin_role: 'operations',
           approval_status: 'approved',
           admin_approval_status: 'approved',
         })],
@@ -207,6 +229,115 @@ describe('admin access request endpoints', () => {
       expect.any(String),
       expect.stringContaining('recovery-link'),
     )
+  })
+
+  it('allows an active operations admin to approve an access request', async () => {
+    config.featureFlags.admin_approval_required_enabled = true
+    mocks.adminRole = 'operations'
+    mocks.respond.mockImplementation((table, ops) => {
+      if (table === 'admin_access_requests' && ops.some((op) => op.name === 'select')) {
+        return {
+          data: {
+            id: requestId,
+            name: requestBody.name,
+            email: requestBody.email,
+            phone_e164: '+919876543210',
+            reason: requestBody.reason,
+          },
+          error: null,
+        }
+      }
+      return { data: null, error: null }
+    })
+
+    const response = await request(buildApp())
+      .patch(`/requests/${requestId}`)
+      .send({ decision: 'approved' })
+
+    expect(response.status).toBe(200)
+    expect(response.body).toEqual({ id: requestId, status: 'approved' })
+    expect(mocks.createUser).toHaveBeenCalled()
+  })
+
+  it('allows an active operations admin to approve a pending Driver Partner signup with requests disabled', async () => {
+    mocks.adminRole = 'operations'
+    mocks.respond.mockImplementation((table, ops) => {
+      if (table !== 'profiles') return { data: null, error: null }
+      const hasUpdate = ops.some((op) => op.name === 'update')
+      if (hasUpdate) return { data: { id: requestId }, error: null }
+      if (ops[ops.length - 1]?.name === 'maybeSingle') {
+        return {
+          data: { id: requestId, role: 'driver', approval_status: 'pending' },
+          error: null,
+        }
+      }
+      return { data: null, error: null }
+    })
+
+    const response = await request(buildApp())
+      .patch(`/requests/${requestId}`)
+      .send({ decision: 'approved' })
+
+    expect(response.status).toBe(200)
+    expect(response.body).toEqual({ id: requestId, status: 'approved' })
+    expect(mocks.respond).toHaveBeenCalledWith('profiles', expect.arrayContaining([
+      expect.objectContaining({
+        name: 'update',
+        args: [expect.objectContaining({ approval_status: 'approved' })],
+      }),
+    ]))
+  })
+
+  it('lists pending Driver Partner signups to active admins with requests disabled', async () => {
+    mocks.adminRole = 'operations'
+    mocks.respond.mockImplementation((table, ops) => {
+      if (table === 'profiles' && ops.some((op) => op.name === 'select')) {
+        return {
+          data: [{
+            id: requestId,
+            role: 'driver',
+            full_name: 'Jordan Smith',
+            phone_e164: '+919876543210',
+            approval_status: 'pending',
+            created_at: '2026-01-01T00:00:00.000Z',
+          }],
+          error: null,
+        }
+      }
+      return { data: null, error: null }
+    })
+
+    const response = await request(buildApp()).get('/requests')
+
+    expect(response.status).toBe(200)
+    expect(response.body).toContainEqual(expect.objectContaining({
+      id: requestId,
+      kind: 'request',
+      role: 'driver',
+      status: 'pending',
+    }))
+  })
+
+  it('does not allow inactive admins to approve access requests', async () => {
+    config.featureFlags.admin_approval_required_enabled = true
+    mocks.adminRole = 'operations'
+    mocks.adminActive = false
+
+    const response = await request(buildApp())
+      .patch(`/requests/${requestId}`)
+      .send({ decision: 'rejected' })
+
+    expect(response.status).toBe(403)
+    expect(mocks.respond).not.toHaveBeenCalledWith('admin_access_requests', expect.anything())
+  })
+
+  it('keeps the admin account list restricted to Super admins', async () => {
+    mocks.adminRole = 'operations'
+
+    const response = await request(buildApp()).get('/admins')
+
+    expect(response.status).toBe(403)
+    expect(mocks.respond).not.toHaveBeenCalled()
   })
 
   it('marks a rejected request instead of deleting it', async () => {
@@ -249,6 +380,7 @@ describe('admin access request endpoints', () => {
             id: 'existing-admin',
             full_name: 'Existing Admin',
             phone_e164: '+919876543210',
+            admin_role: 'finance',
             admin_approval_status: 'approved',
             approval_status: 'approved',
             is_active: false,
@@ -288,14 +420,11 @@ describe('admin access request endpoints', () => {
     ]))
   })
 
-  it('changes active state only for approved admin accounts', async () => {
+  it('changes active state through the guarded database RPC', async () => {
     config.featureFlags.admin_approval_required_enabled = false
-    mocks.respond.mockImplementation((table, ops) => {
-      const update = ops.find((op) => op.name === 'update')
-      if (table === 'profiles' && update) {
-        return { data: { id: 'existing-admin', is_active: false }, error: null }
-      }
-      return { data: null, error: null }
+    mocks.rpc.mockResolvedValue({
+      data: [{ profile_id: 'existing-admin', admin_role: 'operations', is_active: false }],
+      error: null,
     })
 
     const response = await request(buildApp())
@@ -304,12 +433,43 @@ describe('admin access request endpoints', () => {
 
     expect(response.status).toBe(200)
     expect(response.body).toEqual({ id: 'existing-admin', is_active: false })
-    expect(mocks.respond).toHaveBeenCalledWith('profiles', expect.arrayContaining([
-      expect.objectContaining({
-        name: 'eq',
-        args: ['admin_approval_status', 'approved'],
-      }),
-    ]))
-    expect(mocks.respond.mock.calls.some(([, ops]) => ops.some((op) => op.name === 'delete'))).toBe(false)
+    expect(mocks.rpc).toHaveBeenCalledWith('update_admin_account_access', {
+      p_admin_id: '11111111-1111-4111-8111-111111111111',
+      p_admin_role: null,
+      p_is_active: false,
+    })
+  })
+
+  it('updates admin roles through the guarded database RPC', async () => {
+    mocks.rpc.mockResolvedValue({
+      data: [{ profile_id: 'existing-admin', admin_role: 'finance', is_active: true }],
+      error: null,
+    })
+
+    const response = await request(buildApp())
+      .patch('/admins/11111111-1111-4111-8111-111111111111/role')
+      .send({ adminRole: 'finance' })
+
+    expect(response.status).toBe(200)
+    expect(response.body).toEqual({ id: 'existing-admin', admin_role: 'finance' })
+    expect(mocks.rpc).toHaveBeenCalledWith('update_admin_account_access', {
+      p_admin_id: '11111111-1111-4111-8111-111111111111',
+      p_admin_role: 'finance',
+      p_is_active: null,
+    })
+  })
+
+  it('prevents removing the last active Super admin', async () => {
+    mocks.rpc.mockResolvedValue({
+      data: null,
+      error: { code: '23514', message: 'last_active_super_admin' },
+    })
+
+    const response = await request(buildApp())
+      .patch('/admins/11111111-1111-4111-8111-111111111111/role')
+      .send({ adminRole: 'operations' })
+
+    expect(response.status).toBe(409)
+    expect(response.body.error).toContain('last active Super admin')
   })
 })

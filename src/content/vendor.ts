@@ -126,6 +126,7 @@ export const vendorContent = {
       namePlaceholder: 'Driver name',
       mobile: 'Mobile',
       mobilePlaceholder: '10-digit mobile',
+      email: 'Driver Partner account email (optional)',
       licence: 'Licence',
       licenceNumberPlaceholder: 'Licence number',
       addDriver: 'Add driver',

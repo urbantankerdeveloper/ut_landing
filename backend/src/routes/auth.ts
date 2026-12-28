@@ -1,12 +1,12 @@
 import { Router, type NextFunction, type Request, type Response } from 'express'
 import crypto from 'node:crypto'
+import { decodeJwt } from 'jose'
 import { z } from 'zod'
 import rateLimit from 'express-rate-limit'
 import { authSupabase, supabase } from '../supabase.js'
 import { requireAuth } from '../middleware/auth.js'
 import { toE164IndianMobile } from '../lib/phone.js'
 import { clientPlatformFromHeader, credentialsSchema, themeModeSchema } from '../lib/schemas.js'
-import { decodeSelfieJpeg, selfieBucket, selfieObjectPath } from '../services/selfie.js'
 import { isEmailConfigured, sendEmail } from '../services/providers.js'
 import { sendTemplateWhatsApp } from '../services/whatsapp.js'
 import { sendTemplateSms } from '../services/sms.js'
@@ -48,7 +48,7 @@ const otpPhoneLimit = createAuthRateLimit({ windowMs: 10 * minute, limit: 3, sta
 const loginLimit = createAuthRateLimit({ windowMs: 15 * minute, limit: 20, standardHeaders: true, legacyHeaders: false, store: limiterStore('rl:auth:login:', 'memory'), message: { error: 'Too many login attempts. Try again later.' } })
 const loginAccountLimit = createAuthRateLimit({ windowMs: 15 * minute, limit: 10, skipSuccessfulRequests: true, standardHeaders: true, legacyHeaders: false, store: limiterStore('rl:auth:login-account:', 'memory'), keyGenerator: (request) => `account:${loginAccountKey(request.body)}`, message: { error: 'Too many login attempts for this account. Try again later.' } })
 const signupLimit = createAuthRateLimit({ windowMs: 15 * minute, limit: 5, standardHeaders: true, legacyHeaders: false, store: limiterStore('rl:auth:signup:', 'memory'), message: { error: 'Too many registration attempts. Try again later.' } })
-const signupEmailLimit = createAuthRateLimit({ windowMs: 60 * minute, limit: 3, standardHeaders: true, legacyHeaders: false, store: limiterStore('rl:auth:signup-email:', 'memory'), keyGenerator: (request) => `signup:${normalizeIdentifier(request.body?.email)}`, message: { error: 'Too many registration emails for this address. Try again later.' } })
+const signupPhoneLimit = createAuthRateLimit({ windowMs: 60 * minute, limit: 3, standardHeaders: true, legacyHeaders: false, store: limiterStore('rl:auth:signup-phone:', 'memory'), keyGenerator: (request) => `signup:${phoneLimitKey(request.body?.phone)}`, message: { error: 'Too many registration attempts for this mobile number. Try again later.' } })
 const passwordResetLimit = createAuthRateLimit({ windowMs: 15 * minute, limit: 5, standardHeaders: true, legacyHeaders: false, store: limiterStore('rl:auth:password-reset:', 'memory'), message: { error: 'Too many password reset requests. Try again later.' } })
 const passwordResetEmailLimit = createAuthRateLimit({ windowMs: 60 * minute, limit: 3, standardHeaders: true, legacyHeaders: false, store: limiterStore('rl:auth:password-reset-email:', 'memory'), keyGenerator: (request) => `reset:${normalizeIdentifier(request.body?.email)}`, handler: (_request, response) => { response.status(202).json({ accepted: true }) } })
 const passwordUpdateLimit = createAuthRateLimit({ windowMs: 15 * minute, limit: 10, standardHeaders: true, legacyHeaders: false, store: limiterStore('rl:auth:password-update:', 'memory'), message: { error: 'Too many password update attempts. Try again later.' } })
@@ -70,8 +70,8 @@ function phoneLimitKey(value: unknown) {
   return toE164IndianMobile(raw) ?? raw.replace(/\D/g, '')
 }
 function loginAccountKey(body: unknown) {
-  const source = (typeof body === 'object' && body ? body : {}) as { email?: unknown; username?: unknown }
-  return normalizeIdentifier(source.email) || normalizeIdentifier(source.username)
+  const source = (typeof body === 'object' && body ? body : {}) as { email?: unknown; phone?: unknown; username?: unknown }
+  return normalizeIdentifier(source.email) || phoneLimitKey(source.phone) || normalizeIdentifier(source.username)
 }
 export function escapeIlike(value: string) {
   return value.replace(/[\\%_]/g, (character) => `\\${character}`)
@@ -148,9 +148,40 @@ function mailFailureFields(error: unknown) {
   }
 }
 
-const phoneSchema = z.string().regex(/^\d{10}$/)
+const phoneSchema = z.string().regex(/^[6-9]\d{9}$/)
 const duplicatePhoneMessage = 'This mobile number is already registered. Try signing in instead.'
 const phoneVerificationExpiredSeconds = 5 * 60
+const publicSignupRoleSchema = z.enum(['customer', 'vendor', 'driver', 'admin'])
+const selectableRoleSchema = z.enum(['customer', 'vendor', 'driver', 'admin', 'dispatcher'])
+export const signupSchema = z.object({
+  name: z.string().trim().min(2).max(60),
+  phone: phoneSchema,
+  email: z.string().trim().toLowerCase().email().max(160),
+  password: z.string().min(8).refine(passwordWithinBcryptLimit, 'Password must be 72 bytes or fewer.'),
+  role: publicSignupRoleSchema,
+  phoneChallengeId: z.string().uuid(),
+  phoneOtp: z.string().regex(/^\d{6}$/),
+  emailChallengeId: z.string().uuid().optional(),
+  emailOtp: z.string().regex(/^\d{6}$/).optional(),
+}).refine(
+  (signup) => Boolean(signup.emailChallengeId) === Boolean(signup.emailOtp),
+  { message: 'Provide both email verification fields or omit both.' },
+)
+
+async function fetchProfileRoles(response: Response, userId: string): Promise<string[] | null> {
+  const { data, error } = await supabase
+    .from('profile_roles')
+    .select('role')
+    .eq('profile_id', userId)
+  if (error) {
+    logFailure('auth.roles_lookup_failed', response.locals.requestId, error.message)
+    response.status(500).json({ error: 'Account roles are unavailable.' })
+    return null
+  }
+  const roleOrder = ['customer', 'vendor', 'driver', 'admin', 'dispatcher']
+  return [...new Set((data ?? []).map((item) => item.role))]
+    .sort((left, right) => roleOrder.indexOf(left) - roleOrder.indexOf(right))
+}
 
 function requirePhoneVerifyDialogEnabled(_request: Request, response: Response, next: NextFunction) {
   if (!config.PHONE_VERIFY_DIALOG_ENABLED) {
@@ -367,7 +398,7 @@ async function markChallengeVerified(response: Response, challengeId: string, us
   return true
 }
 
-type EmailCodePurpose = 'sign_in' | 'signup' | 'link' | 'booking'
+type EmailCodePurpose = 'sign_in' | 'signup' | 'link' | 'booking' | 'admin_mfa'
 type EmailChallengeRow = { otp_hash: string; purpose: EmailCodePurpose; user_id: string | null }
 type AuthUserLookup = { user: { id: string; email_confirmed: boolean } | null; error: string | null }
 
@@ -424,6 +455,87 @@ async function issueEmailCode(requestId: unknown, email: string, purpose: EmailC
   return { ok: true, challengeId: challenge.id }
 }
 
+function isElevatedAdmin(profile: ProfileRow) {
+  return profile.role === 'admin' && (
+    profile.admin_role === 'super_admin' || profile.admin_role === 'finance'
+  )
+}
+
+function maskEmail(email: string) {
+  const [name, domain] = email.split('@')
+  if (!name || !domain) return 'your registered email'
+  return `${name.slice(0, 1)}***@${domain}`
+}
+
+async function issueAdminMfaChallenge(response: Response, profile: ProfileRow, email: string) {
+  if (!email || !profile.admin_role) {
+    return response.status(403).json({ error: 'Admin access is not configured for this account.' })
+  }
+
+  const issued = await issueEmailCode(response.locals.requestId, email, 'admin_mfa', profile.id)
+  if (!issued.ok) return response.status(issued.status).json({ error: issued.error })
+  return response.status(202).json({
+    mfaRequired: true,
+    challengeId: issued.challengeId,
+    emailHint: maskEmail(email),
+    expiresInSeconds: emailCodeExpiresInSeconds,
+    resendAfterSeconds: emailCodeResendAfterSeconds,
+  })
+}
+
+async function adminMfaSession(request: Request, response: Response, email: string, userId: string) {
+  const { data: profile, error } = await supabase
+    .from('profiles')
+    .select('id,role,admin_role,admin_approval_status,is_active,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required')
+    .eq('id', userId)
+    .single()
+  if (error || !profile) {
+    logFailure('admin_mfa.profile_lookup_failed', response.locals.requestId, error?.message)
+    return response.status(403).json({ error: 'Admin access is no longer available.' })
+  }
+  const currentProfile = profile as ProfileRow
+  if (!isElevatedAdmin(currentProfile) || !(await adminAccessAllowed(response, currentProfile))) return
+
+  const lookup = await authUserForEmail(email)
+  if (lookup.error || !lookup.user || lookup.user.id !== userId) {
+    logFailure('admin_mfa.user_lookup_failed', response.locals.requestId, lookup.error ?? 'email_user_mismatch')
+    return response.status(403).json({ error: 'The admin sign-in challenge is no longer valid.' })
+  }
+
+  const session = await magicLinkSession(response, email)
+  if (!session) return
+  let claims: ReturnType<typeof decodeJwt>
+  try {
+    claims = decodeJwt(session.accessToken)
+  } catch (error) {
+    logFailure('admin_mfa.session_claims_invalid', response.locals.requestId, error instanceof Error ? error.message : String(error))
+    const { error: revokeError } = await authSupabase.auth.admin.signOut(session.accessToken)
+    if (revokeError) logFailure('admin_mfa.untracked_session_revoke_failed', response.locals.requestId, revokeError.message)
+    return response.status(500).json({ error: 'A verified admin session could not be created.' })
+  }
+  const sessionId = typeof claims.session_id === 'string' ? claims.session_id : null
+  const expiryMillis = typeof claims.exp === 'number' ? claims.exp * 1000 : Number.NaN
+  const expiresAt = Number.isFinite(expiryMillis) ? new Date(expiryMillis).toISOString() : null
+  if (!sessionId || !z.string().uuid().safeParse(sessionId).success || !expiresAt) {
+    logFailure('admin_mfa.session_claims_missing', response.locals.requestId)
+    const { error: revokeError } = await authSupabase.auth.admin.signOut(session.accessToken)
+    if (revokeError) logFailure('admin_mfa.untracked_session_revoke_failed', response.locals.requestId, revokeError.message)
+    return response.status(500).json({ error: 'A verified admin session could not be created.' })
+  }
+  const { error: mfaSessionError } = await supabase.from('admin_mfa_sessions').insert({
+    session_id: sessionId,
+    user_id: userId,
+    expires_at: expiresAt,
+  })
+  if (mfaSessionError) {
+    logFailure('admin_mfa.session_record_failed', response.locals.requestId, mfaSessionError.message)
+    const { error: revokeError } = await authSupabase.auth.admin.signOut(session.accessToken)
+    if (revokeError) logFailure('admin_mfa.untracked_session_revoke_failed', response.locals.requestId, revokeError.message)
+    return response.status(500).json({ error: 'A verified admin session could not be created.' })
+  }
+  return sendSignedInUser(request, response, session, session.user, currentProfile, email)
+}
+
 // Same atomic attempt counting as the phone code. The purpose list is checked in SQL, so a signup code cannot be used for linking and the reverse.
 async function consumeEmailChallenge(response: Response, challengeId: string, email: string, purposes: EmailCodePurpose[], otp: string): Promise<EmailChallengeRow | null> {
   const { data, error } = await supabase.rpc('consume_email_otp_attempt', { p_challenge_id: challengeId, p_email: email, p_purposes: purposes })
@@ -442,6 +554,36 @@ async function consumeEmailChallenge(response: Response, challengeId: string, em
     return null
   }
   return row
+}
+
+async function consumeAdminMfaChallenge(
+  response: Response,
+  challengeId: string,
+  otp: string,
+): Promise<{ email: string; user_id: string } | null> {
+  const { data, error } = await supabase.rpc('consume_admin_mfa_otp_attempt', {
+    p_challenge_id: challengeId,
+  })
+  if (error) {
+    logFailure('admin_mfa.attempt_failed', response.locals.requestId, error.message)
+    response.status(500).json({ error: verificationFailedMessage })
+    return null
+  }
+  const row = (data as Array<{ otp_hash: string; email: string; user_id: string | null }> | null)?.[0]
+  if (!row) {
+    response.status(400).json({ error: invalidCodeMessage })
+    return null
+  }
+  if (!otpMatches(row.otp_hash, otp)) {
+    response.status(400).json({ error: incorrectCodeMessage })
+    return null
+  }
+  if (!row.user_id) {
+    response.status(400).json({ error: invalidCodeMessage })
+    return null
+  }
+  if (!(await markEmailChallengeVerified(response, challengeId))) return null
+  return { email: row.email, user_id: row.user_id }
 }
 
 async function markEmailChallengeVerified(response: Response, challengeId: string): Promise<boolean> {
@@ -482,17 +624,22 @@ async function magicLinkSession(response: Response, email: string): Promise<{ ac
   return { accessToken: verified.session.access_token, refreshToken: verified.session.refresh_token, user: { id: verified.user.id, email: verified.user.email } }
 }
 
-function sendSignedInUser(request: Request, response: Response, session: { accessToken: string; refreshToken: string }, authUser: { id: string; email?: string | null }, profile: ProfileRow, fallbackUsername: string) {
+async function sendSignedInUser(request: Request, response: Response, session: { accessToken: string; refreshToken: string }, authUser: { id: string; email?: string | null }, profile: ProfileRow, fallbackUsername: string) {
+  const roles = await fetchProfileRoles(response, profile.id)
+  if (!roles) return
+  const email = authUser.email?.endsWith('@phone.urbantanker.local') ? undefined : authUser.email ?? undefined
   setRefreshCookie(response, session.refreshToken)
   return response.json({
     accessToken: session.accessToken,
     ...refreshTokenForClient(request.header('x-client-platform'), session.refreshToken),
     user: {
       id: authUser.id,
-      email: authUser.email,
-      username: profile.username ?? authUser.email ?? fallbackUsername,
+      email,
+      username: profile.username ?? email ?? fallbackUsername,
       name: profile.full_name,
       role: profile.role,
+      roles,
+      ...(profile.role === 'admin' ? { adminRole: profile.admin_role } : {}),
       themeMode: profile.theme_mode ?? 'system',
       selfieRequired: profile.selfie_required === true,
       ...phoneProfileFields(profile),
@@ -503,6 +650,7 @@ function sendSignedInUser(request: Request, response: Response, session: { acces
 type ProfileRow = {
   id: string
   role: string
+  admin_role?: string | null
   full_name: string
   username: string | null
   phone_e164: string | null
@@ -515,8 +663,8 @@ type ProfileRow = {
   is_active?: boolean | null
 }
 
-function blockUnapprovedAdminAccess(response: Response, profile: Pick<ProfileRow, 'role'> & { admin_approval_status?: string | null; is_active?: boolean | null }) {
-  if (!config.featureFlags.admin_approval_required_enabled || profile.role !== 'admin') return false
+function blockUnapprovedAdminAccess(response: Response, profile: Pick<ProfileRow, 'role' | 'admin_role'> & { admin_approval_status?: string | null; is_active?: boolean | null }) {
+  if (profile.role !== 'admin') return false
   if (profile.is_active === false) {
     response.status(403).json({
       code: 'ADMIN_ACCESS_DEACTIVATED',
@@ -524,6 +672,7 @@ function blockUnapprovedAdminAccess(response: Response, profile: Pick<ProfileRow
     })
     return true
   }
+  if (!profile.admin_role) return false
   if (profile.admin_approval_status === 'approved') return false
   const rejected = profile.admin_approval_status === 'rejected'
   response.status(403).json({
@@ -536,10 +685,10 @@ function blockUnapprovedAdminAccess(response: Response, profile: Pick<ProfileRow
 }
 
 async function adminAccessAllowed(response: Response, profile: ProfileRow) {
-  if (!config.featureFlags.admin_approval_required_enabled || profile.role !== 'admin') return true
+  if (profile.role !== 'admin') return true
   const { data, error } = await supabase
     .from('profiles')
-    .select('admin_approval_status,is_active')
+    .select('admin_role,admin_approval_status,is_active')
     .eq('id', profile.id)
     .maybeSingle()
   if (error) {
@@ -548,9 +697,11 @@ async function adminAccessAllowed(response: Response, profile: ProfileRow) {
     return false
   }
   profile.admin_approval_status = data?.admin_approval_status ?? null
+  profile.admin_role = data?.admin_role ?? null
   profile.is_active = data?.is_active ?? null
   return !blockUnapprovedAdminAccess(response, {
     role: profile.role,
+    admin_role: data?.admin_role,
     admin_approval_status: data?.admin_approval_status,
     is_active: data?.is_active,
   })
@@ -562,6 +713,35 @@ function phoneProfileFields(profile: Pick<ProfileRow, 'phone_e164' | 'phone_veri
     phone: phone?.slice(-10) ?? '',
     phoneVerified: profile.phone_verified === true || Boolean(profile.phone_verified_at),
   }
+}
+
+async function ensureVendorProfile(response: Response, profile: ProfileRow): Promise<boolean> {
+  if (profile.role !== 'vendor' || !profile.phone_e164) return true
+  const { data: vendor, error: lookupError } = await supabase
+    .from('vendors')
+    .select('id')
+    .eq('owner_profile_id', profile.id)
+    .maybeSingle()
+  if (lookupError) {
+    logFailure('auth.vendor_lookup_failed', response.locals.requestId, lookupError.message)
+    response.status(500).json({ error: 'Vendor profile could not be checked.' })
+    return false
+  }
+  if (vendor) return true
+  const { error } = await supabase.from('vendors').insert({
+    owner_profile_id: profile.id,
+    business_name: profile.full_name.trim() || 'Vendor account setup required',
+    phone_e164: profile.phone_e164,
+    service_zone: 'Unassigned',
+    verification: 'pending',
+    is_online: false,
+  })
+  if (error) {
+    logFailure('auth.vendor_create_failed', response.locals.requestId, error.message)
+    response.status(500).json({ error: 'Vendor profile could not be created.' })
+    return false
+  }
+  return true
 }
 
 router.post('/guest/request-otp', otpRequestLimit, otpPhoneLimit, async (request, response) => {
@@ -986,7 +1166,6 @@ router.post('/phone/verify-otp', phoneOtpVerifyLimit, async (request, response) 
     challengeId: z.string().uuid(),
     phone: phoneSchema,
     otp: z.string().regex(/^\d{6}$/),
-    name: z.string().trim().min(2).max(60).optional(),
   }).safeParse(request.body)
   if (!parsed.success) {
     return response.status(400).json({ error: 'Enter the verification code sent to this mobile number.' })
@@ -999,121 +1178,69 @@ router.post('/phone/verify-otp', phoneOtpVerifyLimit, async (request, response) 
 
   const { data: matchedProfile, error: lookupError } = await supabase
     .from('profiles')
-    .select('id,role,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required')
+    .select('id,role,admin_role,admin_approval_status,is_active,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required')
     .eq('phone_e164', phone)
-    .not('phone_verified_at', 'is', null)
     .maybeSingle()
   if (lookupError) {
     logFailure('phone.profile_lookup_failed', response.locals.requestId, lookupError.message)
     return response.status(500).json({ error: 'The phone account could not be checked.' })
   }
   const existingProfile = matchedProfile as ProfileRow | null
-  if (!existingProfile && !parsed.data.name) {
-    return response.status(400).json({ error: 'Enter your name to create a new customer account.' })
+  if (!existingProfile) {
+    return response.status(409).json({
+      code: 'SIGNUP_REQUIRED',
+      error: 'Create an account and verify both your mobile and email before signing in.',
+    })
   }
   if (!(await markChallengeVerified(response, parsed.data.challengeId))) return
 
-  let profile: ProfileRow
-  let session: { access_token: string; refresh_token: string }
-  let authUser: { id: string; email?: string | null }
-  if (existingProfile) {
-    profile = existingProfile
-    if (!(await adminAccessAllowed(response, profile))) return
-    const { data: existingUser, error: userError } = await authSupabase.auth.admin.getUserById(profile.id)
-    if (userError || !existingUser.user?.email) {
-      return response.status(403).json({ error: 'The phone account is unavailable.' })
-    }
-    const { data: link, error: linkError } = await authSupabase.auth.admin.generateLink({
-      type: 'magiclink',
-      email: existingUser.user.email,
-    })
-    const tokenHash = link?.properties?.hashed_token
-    if (linkError || !tokenHash) {
-      logFailure('phone.magiclink_failed', response.locals.requestId, linkError?.message)
-      return response.status(500).json({ error: 'A phone sign-in session could not be created.' })
-    }
-    const { data: verified, error: verifyError } = await authSupabase.auth.verifyOtp({
-      token_hash: tokenHash,
-      type: 'magiclink',
-    })
-    if (verifyError || !verified.session || !verified.user) {
-      logFailure('phone.magiclink_verify_failed', response.locals.requestId, verifyError?.message)
-      return response.status(500).json({ error: 'A phone sign-in session could not be created.' })
-    }
-    session = {
-      access_token: verified.session.access_token,
-      refresh_token: verified.session.refresh_token,
-    }
-    authUser = { id: verified.user.id, email: verified.user.email }
-  } else {
-    const username = `phone_${parsed.data.phone}_${crypto.randomBytes(3).toString('hex')}`
-    const email = `phone-${parsed.data.phone}@phone.urbantanker.local`
-    const password = crypto.randomBytes(32).toString('base64url')
-    const { data: created, error: createError } = await authSupabase.auth.admin.createUser({
-      email,
-      password,
-      email_confirm: true,
-      user_metadata: {
-        full_name: parsed.data.name,
-        phone,
-        role: 'customer',
-        username,
-      },
-    })
-    if (createError || !created.user) {
-      logFailure('phone.user_create_failed', response.locals.requestId, createError?.message)
-      return response.status(409).json({ error: 'The phone account could not be created. Try signing in again.' })
-    }
-
-    const signupPlatform = clientPlatformFromHeader(request.header('x-client-platform'))
-    const { data: createdProfile, error: profileError } = await supabase
-      .from('profiles')
-      .upsert({
-        id: created.user.id,
-        full_name: parsed.data.name,
-        phone_e164: phone,
-        phone_verified: true,
-        phone_verified_at: new Date().toISOString(),
-        username,
-        role: 'customer',
-        signup_platform: signupPlatform,
-        selfie_required: signupPlatform === 'mobile',
-      })
-      .select('id,role,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required')
-      .single()
-    if (profileError || !createdProfile) {
-      logFailure('phone.profile_create_failed', response.locals.requestId, profileError?.message)
-      const { error: rollbackError } = await authSupabase.auth.admin.deleteUser(created.user.id)
-      if (rollbackError) logFailure('phone.rollback_failed', response.locals.requestId, rollbackError.message)
-      return response.status(500).json({ error: 'The customer account could not be created.' })
-    }
-    profile = createdProfile as ProfileRow
-
-    const { data: signedIn, error: signInError } = await authSupabase.auth.signInWithPassword({
-      email,
-      password,
-    })
-    if (signInError || !signedIn.session) {
-      logFailure('phone.session_failed', response.locals.requestId, signInError?.message)
-      return response.status(500).json({ error: 'The customer account was created but could not be signed in.' })
-    }
-    session = {
-      access_token: signedIn.session.access_token,
-      refresh_token: signedIn.session.refresh_token,
-    }
-    authUser = { id: signedIn.user.id, email: signedIn.user.email }
+  const profile = existingProfile
+  if (!(await adminAccessAllowed(response, profile))) return
+  const { data: existingUser, error: userError } = await authSupabase.auth.admin.getUserById(profile.id)
+  if (userError || !existingUser.user?.email) {
+    return response.status(403).json({ error: 'The phone account is unavailable.' })
   }
+  if (isElevatedAdmin(profile)) {
+    return issueAdminMfaChallenge(response, profile, existingUser.user.email)
+  }
+  const { data: link, error: linkError } = await authSupabase.auth.admin.generateLink({
+    type: 'magiclink',
+    email: existingUser.user.email,
+  })
+  const tokenHash = link?.properties?.hashed_token
+  if (linkError || !tokenHash) {
+    logFailure('phone.magiclink_failed', response.locals.requestId, linkError?.message)
+    return response.status(500).json({ error: 'A phone sign-in session could not be created.' })
+  }
+  const { data: verified, error: verifyError } = await authSupabase.auth.verifyOtp({
+    token_hash: tokenHash,
+    type: 'magiclink',
+  })
+  if (verifyError || !verified.session || !verified.user) {
+    logFailure('phone.magiclink_verify_failed', response.locals.requestId, verifyError?.message)
+    return response.status(500).json({ error: 'A phone sign-in session could not be created.' })
+  }
+  const session = {
+    access_token: verified.session.access_token,
+    refresh_token: verified.session.refresh_token,
+  }
+  const authUser = { id: verified.user.id, email: verified.user.email }
 
+  const roles = await fetchProfileRoles(response, profile.id)
+  if (!roles) return
+  const publicEmail = authUser.email?.endsWith('@phone.urbantanker.local') ? undefined : authUser.email ?? undefined
   setRefreshCookie(response, session.refresh_token)
   return response.json({
     accessToken: session.access_token,
     ...refreshTokenForClient(request.header('x-client-platform'), session.refresh_token),
     user: {
       id: authUser.id,
-      email: authUser.email,
-      username: profile.username ?? authUser.email ?? parsed.data.phone,
+      email: publicEmail,
+      username: profile.username ?? publicEmail ?? parsed.data.phone,
       name: profile.full_name,
       role: profile.role,
+      roles,
+      ...(profile.role === 'admin' ? { adminRole: profile.admin_role } : {}),
       themeMode: profile.theme_mode ?? 'system',
       selfieRequired: profile.selfie_required === true,
       ...phoneProfileFields(profile),
@@ -1129,9 +1256,62 @@ router.post('/email/request-otp', emailOtpRequestLimit, emailOtpEmailLimit, asyn
     logFailure('email.user_lookup_failed', response.locals.requestId, lookup.error)
     return response.status(500).json({ error: verificationFailedMessage })
   }
+  if (lookup.user) {
+    const { data: profile, error: profileError } = await supabase
+      .from('profiles')
+      .select('role')
+      .eq('id', lookup.user.id)
+      .maybeSingle()
+    if (profileError) {
+      logFailure('email.profile_lookup_failed', response.locals.requestId, profileError.message)
+      return response.status(500).json({ error: verificationFailedMessage })
+    }
+    if (profile?.role === 'admin') {
+      return response.status(403).json({ error: 'Admin accounts must sign in with their password and email verification.' })
+    }
+  }
   const issued = await issueEmailCode(response.locals.requestId, parsed.data.email, 'sign_in', lookup.user?.id ?? null)
   if (!issued.ok) return response.status(issued.status).json({ error: issued.error })
   response.status(202).json({ challengeId: issued.challengeId, expiresInSeconds: emailCodeExpiresInSeconds, resendAfterSeconds: emailCodeResendAfterSeconds })
+})
+
+router.post('/email/signup/request-otp', signupLimit, emailOtpRequestLimit, emailOtpEmailLimit, async (request, response) => {
+  const parsed = z.object({ email: emailSchema }).safeParse(request.body)
+  if (!parsed.success) return response.status(400).json({ error: 'Enter a valid email address.' })
+  const lookup = await authUserForEmail(parsed.data.email)
+  if (lookup.error) {
+    logFailure('signup.email_lookup_failed', response.locals.requestId, lookup.error)
+    return response.status(500).json({ error: 'The email account could not be checked.' })
+  }
+  if (lookup.user?.email_confirmed) {
+    return response.status(409).json({
+      code: 'ACCOUNT_EXISTS',
+      error: 'This mobile number or email already exists. Sign in to add this role.',
+    })
+  }
+  const issued = await issueEmailCode(response.locals.requestId, parsed.data.email, 'signup', lookup.user?.id ?? null)
+  if (!issued.ok) return response.status(issued.status).json({ error: issued.error })
+  return response.status(202).json({
+    challengeId: issued.challengeId,
+    expiresInSeconds: emailCodeExpiresInSeconds,
+    resendAfterSeconds: emailCodeResendAfterSeconds,
+  })
+})
+
+router.post('/email/admin-mfa/verify-otp', emailOtpVerifyLimit, async (request, response) => {
+  const parsed = z.object({
+    challengeId: z.string().uuid(),
+    otp: emailCodeSchema,
+  }).safeParse(request.body)
+  if (!parsed.success) return response.status(400).json({ error: 'Enter the verification code sent to your email.' })
+
+  const challenge = await consumeAdminMfaChallenge(
+    response,
+    parsed.data.challengeId,
+    parsed.data.otp,
+  )
+  if (!challenge) return
+  return adminMfaSession(request, response, challenge.email, challenge.user_id)
 })
 
 // A code for an unknown email creates a new customer account, which needs a name. Existing accounts sign in without one.
@@ -1140,13 +1320,12 @@ router.post('/email/verify-otp', emailOtpVerifyLimit, async (request, response) 
     challengeId: z.string().uuid(),
     email: emailSchema,
     otp: emailCodeSchema,
-    name: z.string().trim().min(2).max(60).optional(),
     phone: phoneSchema.optional(),
     phoneChallengeId: z.string().uuid().optional(),
     phoneOtp: emailCodeSchema.optional(),
   }).safeParse(request.body)
   if (!parsed.success) return response.status(400).json({ error: 'Enter the verification code sent to your email.' })
-  const { challengeId, email, otp, name, phone, phoneChallengeId, phoneOtp } = parsed.data
+  const { challengeId, email, otp, phone, phoneChallengeId, phoneOtp } = parsed.data
   if ((phoneChallengeId || phoneOtp) && (!phone || !phoneChallengeId || !phoneOtp)) {
     return response.status(400).json({ error: 'Enter the verification code sent to this mobile number.' })
   }
@@ -1158,7 +1337,7 @@ router.post('/email/verify-otp', emailOtpVerifyLimit, async (request, response) 
   if (row.user_id) {
     const { data: profile, error: profileError } = await supabase
       .from('profiles')
-      .select('id,role,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required,approval_status')
+      .select('id,role,admin_role,admin_approval_status,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required,approval_status')
       .eq('id', row.user_id)
       .maybeSingle()
     if (profileError) {
@@ -1166,15 +1345,27 @@ router.post('/email/verify-otp', emailOtpVerifyLimit, async (request, response) 
       return response.status(500).json({ error: verificationFailedMessage })
     }
     let existing = profile as ProfileRow | null
-    if ((!existing || !isPhoneVerified(existing)) && (!phoneChallengeId || !phoneE164 || !phoneOtp)) {
+    if (existing?.role === 'admin' && row.purpose !== 'signup') {
+      return response.status(403).json({ error: 'Admin accounts must sign in with their password and email verification.' })
+    }
+    const phoneChallengeProvided = Boolean(phoneChallengeId || phoneOtp)
+    if (
+      phoneChallengeProvided && (!phoneChallengeId || !phoneE164 || !phoneOtp) ||
+      (!existing || !isPhoneVerified(existing)) &&
+        (!phoneChallengeId || !phoneE164 || !phoneOtp) &&
+        !(row.purpose === 'signup' && existing)
+    ) {
       return response.status(400).json({ error: 'Enter the verification code sent to this mobile number.' })
     }
-    if (existing && !(await adminAccessAllowed(response, existing))) return
-    const pendingApproval = (existing?.role === 'admin' || existing?.role === 'vendor') && existing.approval_status === 'pending'
-    const approvedAdminCanUseEmailCode = config.featureFlags.admin_approval_required_enabled
-      && existing?.role === 'admin'
-      && existing.admin_approval_status === 'approved'
-    if (!existing || (!['customer', 'vendor'].includes(existing.role) && !pendingApproval && !approvedAdminCanUseEmailCode)) {
+    if (existing && row.purpose !== 'signup' && !(await adminAccessAllowed(response, existing))) return
+    const pendingApproval = existing !== null && (
+      (existing.role === 'admin' && existing.admin_approval_status !== 'approved') ||
+      (['vendor', 'driver'].includes(existing.role) && existing.approval_status !== 'approved')
+    )
+    if (
+      !existing ||
+      !['customer', 'vendor', 'driver', 'admin'].includes(existing.role)
+    ) {
       return response.status(403).json({ error: 'This account cannot sign in here.' })
     }
     if (phoneChallengeId && phoneE164 && phoneOtp) {
@@ -1223,67 +1414,10 @@ router.post('/email/verify-otp', emailOtpVerifyLimit, async (request, response) 
     return sendSignedInUser(request, response, session, session.user, existing, email)
   }
 
-  if (!name) return response.status(400).json({ error: 'Enter your name to create a new customer account.' })
-  if (!phoneChallengeId || !phoneE164 || !phoneOtp) {
-    return response.status(400).json({ error: 'Enter the verification code sent to this mobile number.' })
-  }
-  if (phoneChallengeId && phoneE164 && phoneOtp) {
-    if (!(await passesChallengeAttempt(response, phoneChallengeId, phoneE164, phoneOtp))) return
-    if (config.featureFlags.duplicate_phone_check_enabled) {
-      const { data: owner, error: ownerError } = await findVerifiedPhoneOwner(phoneE164)
-      if (ownerError) {
-        logFailure('signup.phone_lookup_failed', response.locals.requestId, ownerError.message)
-        return response.status(500).json({ error: verificationFailedMessage })
-      }
-      if (owner) return response.status(409).json({ error: duplicatePhoneMessage })
-    }
-    if (!(await markChallengeVerified(response, phoneChallengeId))) return
-  }
-  if (!(await markEmailChallengeVerified(response, challengeId))) return
-
-  const password = crypto.randomBytes(32).toString('base64url')
-  const username = `email_${crypto.randomBytes(4).toString('hex')}`
-  const { data: created, error: createError } = await authSupabase.auth.admin.createUser({
-    email,
-    password,
-    email_confirm: true,
-    user_metadata: { full_name: name, role: 'customer', username },
+  return response.status(409).json({
+    code: 'SIGNUP_REQUIRED',
+    error: 'Create an account and verify both your mobile and email before signing in.',
   })
-  if (createError || !created.user) {
-    logFailure('email.user_create_failed', response.locals.requestId, createError?.message)
-    return response.status(409).json({ error: 'The account could not be created. Try signing in again.' })
-  }
-  const signupPlatform = clientPlatformFromHeader(request.header('x-client-platform'))
-  const verifiedPhone = phoneChallengeId && phoneE164
-    ? { phone_e164: phoneE164, phone_verified: true, phone_verified_at: new Date().toISOString() }
-    : {}
-  const { data: createdProfile, error: profileError } = await supabase
-    .from('profiles')
-    .upsert({ id: created.user.id, full_name: name, username, role: 'customer', signup_platform: signupPlatform, selfie_required: false, ...verifiedPhone })
-    .select('id,role,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required')
-    .single()
-  if (profileError || !createdProfile) {
-    logFailure('email.profile_create_failed', response.locals.requestId, profileError?.message)
-    const { error: rollbackError } = await authSupabase.auth.admin.deleteUser(created.user.id)
-    if (rollbackError) logFailure('email.rollback_failed', response.locals.requestId, rollbackError.message)
-    if (profileError?.code === '23505' && phoneChallengeId) {
-      return response.status(409).json({ error: duplicatePhoneMessage })
-    }
-    return response.status(500).json({ error: 'The customer account could not be created.' })
-  }
-  const { data: signedIn, error: signInError } = await authSupabase.auth.signInWithPassword({ email, password })
-  if (signInError || !signedIn.session || !signedIn.user) {
-    logFailure('email.session_failed', response.locals.requestId, signInError?.message)
-    return response.status(500).json({ error: 'The customer account was created but could not be signed in.' })
-  }
-  return sendSignedInUser(
-    request,
-    response,
-    { accessToken: signedIn.session.access_token, refreshToken: signedIn.session.refresh_token },
-    { id: signedIn.user.id, email: signedIn.user.email },
-    createdProfile as ProfileRow,
-    email,
-  )
 })
 
 // Always 202 so the reply does not reveal whether the account exists. The code is sent after the reply.
@@ -1335,14 +1469,45 @@ router.post('/email/link/verify-otp', requireAuth, emailOtpVerifyLimit, async (r
 router.post('/login', loginLimit, loginAccountLimit, async (request, response) => {
   const parsed = credentialsSchema.safeParse(request.body)
   if (!parsed.success) return response.status(400).json({ error: 'Invalid credentials', details: parsed.error.flatten() })
-  const credential = (parsed.data.email ?? parsed.data.username!).trim().toLowerCase()
+  const credential = (parsed.data.email ?? parsed.data.username ?? parsed.data.phone!).trim().toLowerCase()
   let email = credential
   let username = credential
-  if (!credential.includes('@')) {
-    const { data: usernameProfile } = await supabase.from('profiles').select('id,username').ilike('username', escapeIlike(credential)).maybeSingle()
+  const phone = parsed.data.phone ?? (/^\d{10}$/.test(credential) ? credential : null)
+  if (phone) {
+    const phoneE164 = toE164IndianMobile(phone)
+    const { data: phoneProfile, error: phoneLookupError } = await supabase
+      .from('profiles')
+      .select('id,username')
+      .eq('phone_e164', phoneE164)
+      .maybeSingle()
+    if (phoneLookupError) {
+      logFailure('login.phone_lookup_failed', response.locals.requestId, phoneLookupError.message)
+      return response.status(500).json({ error: 'The mobile account could not be checked.' })
+    }
+    let matchedEmail: string | undefined
+    if (phoneProfile) {
+      const { data: authUser, error: authUserError } = await authSupabase.auth.admin.getUserById(phoneProfile.id)
+      if (authUserError) {
+        logFailure('login.phone_user_lookup_failed', response.locals.requestId, authUserError.message)
+        return response.status(500).json({ error: 'The mobile account could not be checked.' })
+      }
+      matchedEmail = authUser.user?.email ?? undefined
+      username = phoneProfile.username ?? phone
+    }
+    email = matchedEmail ?? unmatchedLoginEmail
+  } else if (!credential.includes('@')) {
+    const { data: usernameProfile, error: usernameLookupError } = await supabase.from('profiles').select('id,username').ilike('username', escapeIlike(credential)).maybeSingle()
+    if (usernameLookupError) {
+      logFailure('login.username_lookup_failed', response.locals.requestId, usernameLookupError.message)
+      return response.status(500).json({ error: 'The account could not be checked.' })
+    }
     let matchedEmail: string | undefined
     if (usernameProfile) {
-      const { data: authUser } = await authSupabase.auth.admin.getUserById(usernameProfile.id)
+      const { data: authUser, error: authUserError } = await authSupabase.auth.admin.getUserById(usernameProfile.id)
+      if (authUserError) {
+        logFailure('login.username_user_lookup_failed', response.locals.requestId, authUserError.message)
+        return response.status(500).json({ error: 'The account could not be checked.' })
+      }
       matchedEmail = authUser.user?.email ?? undefined
       username = usernameProfile.username ?? credential
     }
@@ -1350,190 +1515,315 @@ router.post('/login', loginLimit, loginAccountLimit, async (request, response) =
     email = matchedEmail ?? unmatchedLoginEmail
   }
   const { data, error } = await authSupabase.auth.signInWithPassword({ email, password: parsed.data.password })
-  if (error || !data.session || !data.user) return response.status(401).json({ error: 'Invalid credentials' })
-  const { data: profile, error: profileError } = await supabase.from('profiles').select('id,role,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required,approval_status').eq('id', data.user.id).single()
+  if (error || !data.session || !data.user) {
+    const lookup = await authUserForEmail(email)
+    if (lookup.error) {
+      logFailure('login.email_verification_lookup_failed', response.locals.requestId, lookup.error)
+      return response.status(500).json({ error: 'The account could not be checked.' })
+    }
+    if (lookup.user && !lookup.user.email_confirmed) {
+      return response.status(403).json({
+        code: 'EMAIL_VERIFICATION_REQUIRED',
+        error: 'Verify your email before signing in.',
+      })
+    }
+    return response.status(401).json({ error: 'Invalid credentials' })
+  }
+  const { data: profile, error: profileError } = await supabase.from('profiles').select('id,role,admin_role,admin_approval_status,is_active,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required,approval_status').eq('id', data.user.id).single()
   if (profileError || !profile) return response.status(403).json({ error: 'Account profile is unavailable.' })
-  if (!(await adminAccessAllowed(response, profile as ProfileRow))) return
-  if ((profile.role === 'admin' || profile.role === 'vendor') && profile.approval_status !== 'approved') {
+  const adminProfile = profile as ProfileRow
+  if (!(await adminAccessAllowed(response, adminProfile))) return
+  if (
+    (['vendor', 'driver'].includes(profile.role) ||
+      (profile.role === 'admin' && adminProfile.admin_role !== null)) &&
+    profile.approval_status !== 'approved'
+  ) {
     return response.status(403).json({ error: adminApprovalPendingMessage })
   }
-  if (profile.role === 'vendor') {
-    const { data: vendor, error: vendorLookupError } = await supabase.from('vendors').select('id').eq('owner_profile_id', profile.id).maybeSingle()
-    if (vendorLookupError) return response.status(500).json({ error: 'Vendor profile could not be checked.' })
-    if (!vendor) {
-      const rawPhone = profile.phone_e164 ?? (typeof data.user.user_metadata?.phone === 'string' ? data.user.user_metadata.phone : null) ?? data.user.phone
-      const phone = rawPhone ? toE164IndianMobile(rawPhone) : null
-      if (phone) {
-        const { error: vendorCreateError } = await supabase.from('vendors').insert({
-          owner_profile_id: profile.id,
-          business_name: profile.full_name?.trim() || 'Vendor account setup required',
-          phone_e164: phone,
-          service_zone: 'Unassigned',
-          verification: 'pending',
-          is_online: false,
-        })
-        if (vendorCreateError) {
-          logFailure('login.vendor_create_failed', response.locals.requestId, vendorCreateError.message)
-          return response.status(500).json({ error: 'Vendor profile could not be created.' })
-        }
-      }
-      if (profile.role === 'driver') {
-        const { data: driver, error: driverLookupError } = await supabase
-          .from('drivers')
-          .select('id,is_active,verification')
-          .eq('auth_user_id', profile.id)
-          .maybeSingle()
-        if (driverLookupError) {
-          logFailure('login.driver_lookup_failed', response.locals.requestId, driverLookupError.message)
-          return response.status(500).json({ error: 'Delivery partner profile could not be checked.' })
-        }
-        if (!driver || !driver.is_active || driver.verification !== 'approved') {
-          return response.status(403).json({ error: 'Your delivery partner account is not active.' })
-        }
-      }
-    }
+  if (profile.role === 'admin' && isElevatedAdmin(adminProfile)) {
+    return issueAdminMfaChallenge(response, adminProfile, data.user.email ?? email)
   }
+  if (!(await ensureVendorProfile(response, adminProfile))) return
+  const roles = await fetchProfileRoles(response, data.user.id)
+  if (!roles) return
   setRefreshCookie(response, data.session.refresh_token)
-  const user = { id: data.user.id, email: data.user.email, username: profile.username ?? username ?? data.user.email, name: profile.full_name ?? data.user.email, role: profile.role ?? 'customer', themeMode: profile.theme_mode ?? 'system', selfieRequired: profile.selfie_required === true, ...phoneProfileFields(profile as ProfileRow) }
+  const publicEmail = data.user.email?.endsWith('@phone.urbantanker.local') ? undefined : data.user.email
+  const user = { id: data.user.id, email: publicEmail, username: profile.username ?? username ?? publicEmail, name: profile.full_name ?? publicEmail, role: profile.role ?? 'customer', roles, ...(profile.role === 'admin' ? { adminRole: profile.admin_role } : {}), themeMode: profile.theme_mode ?? 'system', selfieRequired: profile.selfie_required === true, ...phoneProfileFields(profile as ProfileRow) }
   return response.json({ accessToken: data.session.access_token, ...refreshTokenForClient(request.header('x-client-platform'), data.session.refresh_token), user })
 })
 
-router.post('/signup', signupLimit, signupEmailLimit, async (request, response) => {
-  const parsed = z.object({
-    email: z.string().email(),
-    username: z.string().min(3).max(40).regex(/^[a-zA-Z0-9._-]+$/).optional(),
-    password: z.string().min(8).refine(passwordWithinBcryptLimit, 'Password must be 72 bytes or fewer.'),
-    name: z.string().min(2).max(60),
-    phone: phoneSchema,
-    role: z.enum(['customer', 'vendor', 'admin']).optional(),
-    businessName: z.string().trim().min(2).max(120).optional(),
-    serviceZone: z.string().trim().min(2).max(120).optional(),
-    latitude: z.number().finite().min(-90).max(90).optional(),
-    longitude: z.number().finite().min(-180).max(180).optional(),
-    adminKey: z.string().optional(),
-    themeMode: themeModeSchema.optional(),
-    selfieJpegBase64: z.string().min(1).max(2_000_000).optional(),
-  }).safeParse(request.body)
-  if (!parsed.success) return response.status(400).json({ error: 'Invalid registration', details: parsed.error.flatten() })
-  const role = parsed.data.role ?? 'customer'
-  if (role === 'admin' && !adminRegistrationKeyMatches(parsed.data.adminKey)) {
-    return response.status(403).json({ error: 'A valid admin registration key is required.' })
+router.post('/roles', requireAuth, async (request, response) => {
+  const parsed = publicSignupRoleSchema.safeParse(request.body?.role)
+  if (!parsed.success) return response.status(400).json({ error: 'Choose a valid account role.' })
+  const userId = request.authUser!.id
+  const { error } = await supabase
+    .from('profile_roles')
+    .upsert(
+      { profile_id: userId, role: parsed.data },
+      { onConflict: 'profile_id,role', ignoreDuplicates: true },
+    )
+  if (error) {
+    logFailure('auth.role_add_failed', response.locals.requestId, error.message)
+    return response.status(500).json({ error: 'The account role could not be added.' })
   }
-  if ((parsed.data.latitude === undefined) !== (parsed.data.longitude === undefined)) return response.status(400).json({ error: 'Latitude and longitude must be provided together.' })
-  if (role === 'vendor' && (!parsed.data.businessName || !parsed.data.serviceZone)) return response.status(400).json({ error: 'Enter your business name and service zone to create a vendor account.' })
-  const selfie = parsed.data.selfieJpegBase64 === undefined ? null : decodeSelfieJpeg(parsed.data.selfieJpegBase64)
-  if (parsed.data.selfieJpegBase64 !== undefined && !selfie) return response.status(400).json({ error: 'Choose a JPEG photo.' })
-  if (!isEmailConfigured()) return response.status(503).json({ error: 'Email confirmation is unavailable. Configure RESEND_API_KEY and MAIL_FROM, or SMTP_USER, SMTP_PASSWORD, and MAIL_FROM on the backend, then try again.' })
+  if (parsed.data === 'admin') {
+    const { error: adminStatusError } = await supabase
+      .from('profiles')
+      .update({ admin_approval_status: 'pending' })
+      .eq('id', userId)
+    if (adminStatusError) {
+      logFailure('auth.admin_role_status_failed', response.locals.requestId, adminStatusError.message)
+      return response.status(500).json({ error: 'The Admin role could not be prepared.' })
+    }
+  }
+  const roles = await fetchProfileRoles(response, userId)
+  if (!roles) return
+  return response.status(201).json({ roles })
+})
 
+router.post('/select-role', requireAuth, async (request, response) => {
+  const parsed = selectableRoleSchema.safeParse(request.body?.role)
+  if (!parsed.success) return response.status(400).json({ error: 'Choose a valid account role.' })
+  const userId = request.authUser!.id
+  const { data: membership, error: membershipError } = await supabase
+    .from('profile_roles')
+    .select('role')
+    .eq('profile_id', userId)
+    .eq('role', parsed.data)
+    .maybeSingle()
+  if (membershipError) {
+    logFailure('auth.role_select_lookup_failed', response.locals.requestId, membershipError.message)
+    return response.status(500).json({ error: 'The account role could not be checked.' })
+  }
+  if (!membership) return response.status(403).json({ error: 'This role is not attached to your account.' })
+  const { data: profile, error: profileError } = await supabase
+    .from('profiles')
+    .update({ role: parsed.data })
+    .eq('id', userId)
+    .select('id,role,admin_role,admin_approval_status,is_active,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required,approval_status')
+    .single()
+  if (profileError || !profile) {
+    logFailure('auth.role_select_update_failed', response.locals.requestId, profileError?.message)
+    return response.status(500).json({ error: 'The account role could not be selected.' })
+  }
+  await invalidateAuthProfile(userId)
+  const currentProfile = profile as ProfileRow
+  if (!(await adminAccessAllowed(response, currentProfile))) return
+  if (!(await ensureVendorProfile(response, currentProfile))) return
+  const roles = await fetchProfileRoles(response, userId)
+  if (!roles) return
+  const email = request.authUser!.email?.endsWith('@phone.urbantanker.local')
+    ? undefined
+    : request.authUser!.email ?? undefined
+  return response.json({
+    user: {
+      id: userId,
+      email,
+      username: currentProfile.username ?? email ?? '',
+      name: currentProfile.full_name,
+      role: currentProfile.role,
+      roles,
+      ...(currentProfile.role === 'admin' ? { adminRole: currentProfile.admin_role ?? null } : {}),
+      themeMode: currentProfile.theme_mode ?? 'system',
+      selfieRequired: currentProfile.selfie_required === true,
+      ...phoneProfileFields(currentProfile),
+    },
+  })
+})
+
+router.post('/signup', signupLimit, signupPhoneLimit, async (request, response) => {
+  const parsed = signupSchema.safeParse(request.body)
+  if (!parsed.success) return response.status(400).json({ error: 'Invalid registration', details: parsed.error.flatten() })
   const phone = toE164IndianMobile(parsed.data.phone)
   if (!phone) return response.status(400).json({ error: 'Enter a valid 10-digit mobile number.' })
-
+  const role = parsed.data.role
   const signupPlatform = clientPlatformFromHeader(request.header('x-client-platform'))
-  const themeMode = parsed.data.themeMode ?? 'system'
-  const username = parsed.data.username?.toLowerCase() ?? parsed.data.email.split('@')[0]?.toLowerCase() ?? 'user'
-  // The phone is stored only after its registration OTP passes.
-  const { data: created, error } = await authSupabase.auth.admin.createUser({
-    email: parsed.data.email,
+
+  const emailVerified = Boolean(parsed.data.emailChallengeId && parsed.data.emailOtp)
+  if (!emailVerified && signupPlatform !== 'mobile') {
+    return response.status(400).json({
+      error: 'Email verification is required to create an account on this platform.',
+    })
+  }
+  if (emailVerified) {
+    const emailChallenge = await consumeEmailChallenge(
+      response,
+      parsed.data.emailChallengeId!,
+      parsed.data.email,
+      ['signup'],
+      parsed.data.emailOtp!,
+    )
+    if (!emailChallenge) return
+    if (emailChallenge.user_id !== null) {
+      return response.status(400).json({ error: invalidCodeMessage })
+    }
+  }
+  if (!(await passesChallengeAttempt(response, parsed.data.phoneChallengeId, phone, parsed.data.phoneOtp))) return
+
+  const { data: phoneOwner, error: phoneLookupError } = await supabase
+    .from('profiles')
+    .select('id')
+    .eq('phone_e164', phone)
+    .maybeSingle()
+  if (phoneLookupError) {
+    logFailure('signup.phone_lookup_failed', response.locals.requestId, phoneLookupError.message)
+    return response.status(500).json({ error: 'The mobile account could not be checked.' })
+  }
+  if (phoneOwner) {
+    return response.status(409).json({
+      code: 'ACCOUNT_EXISTS',
+      error: 'This mobile number or email already exists. Sign in to add this role.',
+    })
+  }
+
+  const emailOwner = await authUserForEmail(parsed.data.email)
+  if (emailOwner.error) {
+    logFailure('signup.email_lookup_failed', response.locals.requestId, emailOwner.error)
+    return response.status(500).json({ error: 'The email account could not be checked.' })
+  }
+  if (emailOwner.user) {
+    return response.status(409).json({
+      code: 'ACCOUNT_EXISTS',
+      error: 'This mobile number or email already exists. Sign in to add this role.',
+    })
+  }
+
+  if (!(await markChallengeVerified(response, parsed.data.phoneChallengeId))) return
+  if (emailVerified && !(await markEmailChallengeVerified(response, parsed.data.emailChallengeId!))) return
+
+  const authEmail = parsed.data.email
+  const username = parsed.data.email?.split('@')[0] ?? `user_${crypto.randomBytes(5).toString('hex')}`
+  const { data: created, error: createError } = await authSupabase.auth.admin.createUser({
+    email: authEmail,
     password: parsed.data.password,
-    email_confirm: false,
-    user_metadata: { full_name: parsed.data.name, role, username },
-    app_metadata: { role },
+    email_confirm: emailVerified,
+    user_metadata: {
+      full_name: parsed.data.name,
+      phone,
+      role,
+      username,
+    },
+    app_metadata: { role, roles: [role] },
   })
-  if (error || !created.user) {
-    logFailure('signup.user_create_failed', response.locals.requestId, error?.message)
-    return response.status(400).json({ error: 'This email may already be registered. Try signing in.' })
+  if (createError || !created.user) {
+    logFailure('signup.user_create_failed', response.locals.requestId, createError?.message)
+    if (createError?.code === 'email_exists' || createError?.code === 'user_already_exists') {
+      return response.status(409).json({
+        code: 'ACCOUNT_EXISTS',
+        error: 'This mobile number or email already exists. Sign in to add this role.',
+      })
+    }
+    return response.status(500).json({ error: 'The account could not be created. Try again.' })
   }
   const userId = created.user.id
-  const { error: profileError } = await supabase.from('profiles').upsert({
-    id: userId,
-    full_name: parsed.data.name,
-    username,
-    role,
-    approval_status: role === 'admin' || role === 'vendor' ? 'pending' : 'approved',
-    signup_platform: signupPlatform,
-    theme_mode: themeMode,
-  })
-  if (!profileError) await invalidateAuthProfile(userId)
-  if (profileError) {
-    logFailure('signup.profile_failed', response.locals.requestId, profileError.message)
+  const { data: createdProfile, error: profileError } = await supabase
+    .from('profiles')
+    .upsert({
+      id: userId,
+      full_name: parsed.data.name,
+      username,
+      phone_e164: phone,
+      phone_verified: true,
+      phone_verified_at: new Date().toISOString(),
+      role,
+      ...(role === 'admin' ? { admin_role: null, admin_approval_status: 'pending' } : {}),
+      approval_status: 'approved',
+      signup_platform: signupPlatform,
+      theme_mode: 'system',
+      selfie_required: false,
+      is_active: true,
+    })
+    .select('id,role,admin_role,admin_approval_status,is_active,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required,approval_status')
+    .single()
+  if (profileError || !createdProfile) {
+    logFailure('signup.profile_failed', response.locals.requestId, profileError?.message)
     const { error: deleteError } = await authSupabase.auth.admin.deleteUser(userId)
     if (deleteError) logFailure('signup.rollback_failed', response.locals.requestId, deleteError.message)
-    return response.status(400).json({ error: signupFailedMessage })
+    if (profileError?.code === '23505') {
+      return response.status(409).json({
+        code: 'ACCOUNT_EXISTS',
+        error: 'This mobile number or email already exists. Sign in to add this role.',
+      })
+    }
+    return response.status(500).json({ error: signupFailedMessage })
+  }
+  await invalidateAuthProfile(userId)
+
+  const { error: membershipError } = await supabase
+    .from('profile_roles')
+    .upsert(
+      { profile_id: userId, role },
+      { onConflict: 'profile_id,role', ignoreDuplicates: true },
+    )
+  if (membershipError) {
+    logFailure('signup.role_membership_failed', response.locals.requestId, membershipError.message)
+    const { error: deleteError } = await authSupabase.auth.admin.deleteUser(userId)
+    if (deleteError) logFailure('signup.rollback_failed', response.locals.requestId, deleteError.message)
+    return response.status(500).json({ error: signupFailedMessage })
   }
 
-  const cleanupUnconfirmedAccount = async () => {
-    const { error: removePhotoError } = await supabase.storage.from(selfieBucket).remove([selfieObjectPath(userId)])
-    const { error: deleteVendorError } = await supabase.from('vendors').delete().eq('owner_profile_id', userId)
-    const { error: deleteProfileError } = await supabase.from('profiles').delete().eq('id', userId)
+  const profile = createdProfile as ProfileRow
+  if (!(await ensureVendorProfile(response, profile))) {
     const { error: deleteUserError } = await authSupabase.auth.admin.deleteUser(userId)
-    if (removePhotoError || deleteVendorError || deleteProfileError || deleteUserError) {
-      const errors = [removePhotoError?.message, deleteVendorError?.message, deleteProfileError?.message, deleteUserError?.message].filter(Boolean).join('; ')
-      logger.error('signup.rollback_failed', { userId, error: errors })
-      return false
-    }
-    return true
+    if (deleteUserError) logFailure('signup.rollback_failed', response.locals.requestId, deleteUserError.message)
+    return
   }
 
-  if (role === 'vendor') {
-    const { error: vendorError } = await supabase.from('vendors').insert({
-      owner_profile_id: userId,
-      business_name: parsed.data.businessName,
-      phone_e164: phone,
-      service_zone: parsed.data.serviceZone,
-      latitude: parsed.data.latitude ?? null,
-      longitude: parsed.data.longitude ?? null,
-      verification: 'pending',
-      is_online: false,
+  if (!emailVerified) {
+    return response.status(202).json({
+      emailVerificationRequired: true,
+      user: {
+        id: userId,
+        email: authEmail,
+        username,
+        name: parsed.data.name,
+        role,
+        roles: [role],
+        ...(role === 'admin' ? { adminRole: null } : {}),
+        themeMode: 'system',
+        selfieRequired: false,
+        phone: parsed.data.phone,
+        phoneVerified: true,
+      },
     })
-    if (vendorError) {
-      logFailure('signup.vendor_failed', response.locals.requestId, vendorError.message)
-      await cleanupUnconfirmedAccount()
-      return response.status(400).json({ error: signupFailedMessage })
-    }
   }
 
-  if (selfie) {
-    const path = selfieObjectPath(userId)
-    let photoError: string | null = null
-    const { error: uploadError } = await supabase.storage.from(selfieBucket).upload(path, selfie, { contentType: 'image/jpeg', upsert: true })
-    if (uploadError) {
-      photoError = uploadError.message
-    } else {
-      const { error: recordError } = await supabase.from('profiles').update({ selfie_path: path, selfie_captured_at: new Date().toISOString() }).eq('id', userId)
-      if (recordError) {
-        photoError = recordError.message
-        await supabase.storage.from(selfieBucket).remove([path])
-      }
+  const { data: signedIn, error: signInError } = await authSupabase.auth.signInWithPassword({
+    email: authEmail,
+    password: parsed.data.password,
+  })
+  if (signInError || !signedIn.session || !signedIn.user) {
+    logFailure('signup.session_failed', response.locals.requestId, signInError?.message)
+    if (role === 'vendor') {
+      const { error: vendorDeleteError } = await supabase
+        .from('vendors')
+        .delete()
+        .eq('owner_profile_id', userId)
+      if (vendorDeleteError) logFailure('signup.rollback_vendor_failed', response.locals.requestId, vendorDeleteError.message)
     }
-    if (photoError) {
-      logFailure('signup.selfie_failed', response.locals.requestId, photoError)
-      await cleanupUnconfirmedAccount()
-      return response.status(500).json({ error: 'Your photo could not be saved. Please try again.' })
-    }
+    const { error: deleteUserError } = await authSupabase.auth.admin.deleteUser(userId)
+    if (deleteUserError) logFailure('signup.rollback_failed', response.locals.requestId, deleteUserError.message)
+    return response.status(500).json({ error: 'The account was created but could not be signed in.' })
   }
 
-  const code = await issueEmailCode(response.locals.requestId, parsed.data.email, 'signup', userId)
-  if (!code.ok) {
-    await cleanupUnconfirmedAccount()
-    return response.status(code.status).json({ error: code.error })
-  }
-
-  const phoneCode = await sendPhoneOtpBestEffort(response.locals.requestId, phone, 'user_registration_otp', userId)
-
-  response.status(201).json({
-    requiresEmailVerification: true,
-    emailSent: true,
-    challengeId: code.challengeId,
-    expiresInSeconds: emailCodeExpiresInSeconds,
-    resendAfterSeconds: emailCodeResendAfterSeconds,
-    phoneOtpSent: phoneCode.sent,
-    phoneOtpChannel: phoneCode.channel,
-    phoneChallengeId: phoneCode.challengeId,
-    userId,
-    role,
-    approvalPending: role === 'admin' || role === 'vendor',
-    signupPlatform,
-    themeMode,
+  const publicEmail = parsed.data.email
+  setRefreshCookie(response, signedIn.session.refresh_token)
+  return response.status(201).json({
+    accessToken: signedIn.session.access_token,
+    ...refreshTokenForClient(request.header('x-client-platform'), signedIn.session.refresh_token),
+    user: {
+      id: userId,
+      email: publicEmail,
+      username,
+      name: parsed.data.name,
+      role,
+      roles: [role],
+      ...(role === 'admin' ? { adminRole: null } : {}),
+      themeMode: 'system',
+      selfieRequired: false,
+      phone: parsed.data.phone,
+      phoneVerified: true,
+    },
   })
 })
 
@@ -1595,10 +1885,10 @@ router.post('/refresh', async (request, response) => {
   if (!refreshToken) return response.status(401).json({ error: 'Refresh token required' })
   const { data, error } = await authSupabase.auth.refreshSession({ refresh_token: refreshToken })
   if (error || !data.session) return response.status(401).json({ error: 'Session expired' })
-  if (config.featureFlags.admin_approval_required_enabled && data.user) {
+  if (data.user) {
     const { data: profile, error: profileError } = await supabase
       .from('profiles')
-      .select('id,role,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required,approval_status')
+      .select('id,role,admin_role,admin_approval_status,is_active,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required,approval_status')
       .eq('id', data.user.id)
       .maybeSingle()
     if (profileError || !profile) return response.status(403).json({ error: 'Account profile is unavailable.' })
@@ -1613,31 +1903,40 @@ router.post('/mobile-refresh', async (request, response) => {
   if (!parsed.success) return response.status(400).json({ error: 'Refresh token required' })
   const { data, error } = await authSupabase.auth.refreshSession({ refresh_token: parsed.data.refreshToken })
   if (error || !data.session || !data.user) return response.status(401).json({ error: 'Session expired' })
-  const { data: profile, error: profileError } = await supabase.from('profiles').select('id,role,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required').eq('id', data.user.id).single()
-  if (config.featureFlags.admin_approval_required_enabled) {
-    if (profileError || !profile) return response.status(403).json({ error: 'Account profile is unavailable.' })
-    if (!(await adminAccessAllowed(response, profile as ProfileRow))) return
-  }
-  return response.json({ accessToken: data.session.access_token, ...refreshTokenForClient(request.header('x-client-platform'), data.session.refresh_token), user: { id: data.user.id, email: data.user.email, username: profile?.username ?? data.user.email, name: profile?.full_name ?? data.user.email, role: profile?.role ?? 'customer', themeMode: profile?.theme_mode ?? 'system', selfieRequired: profile?.selfie_required === true, ...(profile ? phoneProfileFields(profile as ProfileRow) : { phone: '', phoneVerified: false }) } })
+  const { data: profile, error: profileError } = await supabase.from('profiles').select('id,role,admin_role,admin_approval_status,is_active,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required,approval_status').eq('id', data.user.id).single()
+  if (profileError || !profile) return response.status(403).json({ error: 'Account profile is unavailable.' })
+  if (!(await adminAccessAllowed(response, profile as ProfileRow))) return
+  const roles = await fetchProfileRoles(response, data.user.id)
+  if (!roles) return
+  const publicEmail = data.user.email?.endsWith('@phone.urbantanker.local') ? undefined : data.user.email
+  return response.json({ accessToken: data.session.access_token, ...refreshTokenForClient(request.header('x-client-platform'), data.session.refresh_token), user: { id: data.user.id, email: publicEmail, username: profile.username ?? publicEmail, name: profile.full_name ?? publicEmail, role: profile.role ?? 'customer', roles, ...(profile.role === 'admin' ? { adminRole: profile.admin_role } : {}), themeMode: profile.theme_mode ?? 'system', selfieRequired: profile.selfie_required === true, ...phoneProfileFields(profile as ProfileRow) } })
 })
 
 router.get('/me', requireAuth, async (request, response) => {
   const { data: profile, error } = await supabase
     .from('profiles')
-    .select('id,role,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required')
+    .select('id,role,admin_role,admin_approval_status,is_active,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required')
     .eq('id', request.authUser!.id)
     .single()
   if (error || !profile) {
     logFailure('auth.profile_lookup_failed', response.locals.requestId, error?.message)
     return response.status(404).json({ error: 'Profile not found.' })
   }
+  if (!(await adminAccessAllowed(response, profile as ProfileRow))) return
+  const roles = await fetchProfileRoles(response, request.authUser!.id)
+  if (!roles) return
+  const publicEmail = request.authUser!.email?.endsWith('@phone.urbantanker.local')
+    ? undefined
+    : request.authUser!.email ?? undefined
   return response.json({
     user: {
       id: request.authUser!.id,
-      email: request.authUser!.email,
-      username: profile.username ?? request.authUser!.email,
+      email: publicEmail,
+      username: profile.username ?? publicEmail,
       name: profile.full_name,
       role: profile.role,
+      roles,
+      ...(profile.role === 'admin' ? { adminRole: profile.admin_role } : {}),
       themeMode: profile.theme_mode ?? 'system',
       selfieRequired: profile.selfie_required === true,
       ...(config.PHONE_VERIFY_DIALOG_ENABLED

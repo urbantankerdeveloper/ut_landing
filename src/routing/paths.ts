@@ -20,12 +20,13 @@ export const screenPaths: Record<ScreenId, string> = {
   'vendor-workspace': '/workspace/vendor',
   'admin-workspace': '/workspace/admin',
   'dispatcher-workspace': '/workspace/dispatcher',
+  'deliveryPartner-workspace': '/workspace/delivery-partner',
 }
 
 // Screens that search engines may index. Account, sign-in, workspace and tracking-token pages are kept out of the index.
 export const publicScreens = new Set<ScreenId>(['home', 'services', 'subscriptions', 'booking', 'yearly-contract', 'coupons', 'tracking', 'partner', 'request-admin-access', 'terms', 'policy', 'about'])
 
-const workspaceRoles: WorkspaceRole[] = ['customer', 'vendor', 'admin', 'dispatcher']
+const workspaceRoles: WorkspaceRole[] = ['customer', 'vendor', 'admin', 'dispatcher', 'deliveryPartner']
 
 export function isWorkspaceRole(value: string | undefined): value is WorkspaceRole {
   return workspaceRoles.includes(value as WorkspaceRole)
@@ -47,6 +48,7 @@ export function screenFromPath(pathname: string): ScreenId {
 }
 
 export function roleFromPath(pathname: string): WorkspaceRole | null {
-  const role = pathname.match(/^\/workspace\/([a-z]+)\/?$/)?.[1]
+  const path = pathname.match(/^\/workspace\/([a-z-]+)\/?$/)?.[1]
+  const role = path === 'delivery-partner' ? 'deliveryPartner' : path
   return isWorkspaceRole(role) ? role : null
 }

@@ -48,6 +48,7 @@ export function authenticateTestAccount(
       email: account.email,
       name: account.name,
       role: account.role,
+      ...(account.role === 'admin' ? { adminRole: 'super_admin' as const } : {}),
     },
   }
 }
