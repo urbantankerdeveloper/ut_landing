@@ -177,6 +177,7 @@ export function authenticatedRateLimitKey(request: Request, fallback: () => stri
 export function requireRole(...roles: string[]) {
   return (request: Request, response: Response, next: NextFunction) => {
     if (!request.profile || !roles.includes(request.profile.role)) return response.status(403).json({ error: 'Insufficient permissions' })
+    if (request.profile.role === 'admin' && !request.profile.admin_role) return response.status(403).json({ error: 'Admin permissions have not been assigned' })
     next()
   }
 }

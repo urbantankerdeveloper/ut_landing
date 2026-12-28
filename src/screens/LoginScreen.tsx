@@ -1,20 +1,26 @@
-import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, Eye, EyeOff, LogIn, MessageCircle, MessageSquare, ShieldCheck } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { ArrowLeft, ArrowRight, Eye, EyeOff, LogIn, ShieldCheck } from 'lucide-react'
+import { SignupOtpDialog } from '../components/SignupOtpDialog'
 import { useAuthStore } from '../stores/authStore'
 import { useAppNavigation } from '../routing/useAppNavigation'
-import { authApi } from '../api/auth'
+import { authApi, normalizeAuthUser, toApiAuthRole } from '../api/auth'
+import type { WorkspaceRole } from '../stores/navigationStore'
 import { ApiError } from '../api/client'
 import { useFeatureFlags } from '../hooks/useFeatureFlags'
 import { trackEvent } from '../services/analytics'
-import { base64FromBytes, prepareSelfieJpeg } from '../utils/selfiePhoto'
-import { CameraUnavailableError, captureFrameAsFile, openFrontCamera } from '../utils/selfieCamera'
 import { authContent as c } from '../content/auth'
 import { notifyError, notifyInfo, notifySuccess } from '../utils/notify'
 import { authenticateTestAccount } from '../auth/testLogin'
 
-type AuthMode = 'login' | 'signup' | 'verify-signup' | 'reset' | 'set-password'
-type SignupRole = 'customer' | 'vendor' | 'driver' | 'admin'
+type AuthMode = 'login' | 'signup' | 'role-choice' | 'reset' | 'set-password'
+type SignupRole = 'customer' | 'vendor' | 'deliveryPartner' | 'admin'
 const googleSignInEnabled = import.meta.env.VITE_ENABLE_GOOGLE_SIGN_IN === 'true'
+const signupRoles: Array<{ role: SignupRole; label: string; description: string }> = [
+  { role: 'customer', label: 'Customer', description: 'Book and track water deliveries.' },
+  { role: 'vendor', label: 'Vendor', description: 'Manage your services and orders.' },
+  { role: 'deliveryPartner', label: 'Delivery Partner', description: 'Join the delivery network.' },
+  { role: 'admin', label: 'Admin', description: 'Create an account with basic access.' },
+]
 
 type PasswordResetFormProps = {
   onSubmit: React.FormEventHandler<HTMLFormElement>
@@ -61,7 +67,7 @@ function PasswordResetForm({ onSubmit, onBack, password, setPassword, confirmPas
 }
 
 export default function LoginScreen() {
-  const { navigate } = useAppNavigation()
+  const { navigate, openWorkspace } = useAppNavigation()
   const featureFlags = useFeatureFlags()
   const signIn = useAuthStore((state) => state.signIn)
   const [recoveryLink] = useState(() => {
@@ -73,39 +79,31 @@ export default function LoginScreen() {
   const [mode, setMode] = useState<AuthMode>(recoveryLink?.accessToken ? 'set-password' : 'login')
   const [name, setName] = useState('')
   const [phone, setPhone] = useState('')
-  const [role, setRole] = useState<SignupRole>('customer')
-  const [businessName, setBusinessName] = useState('')
-  const [serviceZone, setServiceZone] = useState('')
-  const [driverLicenceNumber, setDriverLicenceNumber] = useState('')
-  const [coordinates, setCoordinates] = useState<{ latitude: number; longitude: number } | null>(null)
-  const [selfieBytes, setSelfieBytes] = useState<Uint8Array<ArrayBuffer> | null>(null)
-  const [selfiePreview, setSelfiePreview] = useState<string | null>(null)
-  const [cameraStream, setCameraStream] = useState<MediaStream | null>(null)
-  const selfieVideoRef = useRef<HTMLVideoElement>(null)
-  const photoInputRef = useRef<HTMLInputElement>(null)
+  const [role, setRole] = useState<WorkspaceRole>('customer')
+  const [phoneChallengeId, setPhoneChallengeId] = useState('')
+  const [phoneOtp, setPhoneOtp] = useState('')
+  const [phoneChannel, setPhoneChannel] = useState<'whatsapp' | 'sms' | null>(null)
+  const [emailChallengeId, setEmailChallengeId] = useState('')
+  const [emailOtp, setEmailOtp] = useState('')
+  const [otpDialog, setOtpDialog] = useState<{
+    channel: 'mobile' | 'email'
+    destination: string
+    deliveryMethod?: 'whatsapp' | 'sms'
+  } | null>(null)
+  const [requestingCode, setRequestingCode] = useState<'phone' | 'email' | null>(null)
+  const [roleChoices, setRoleChoices] = useState<WorkspaceRole[]>([])
+  const [roleToAdd, setRoleToAdd] = useState<SignupRole | null>(null)
+  const [loginMessage, setLoginMessage] = useState('')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [recoveryAccessToken, setRecoveryAccessToken] = useState(recoveryLink?.accessToken ?? '')
   const [showPassword, setShowPassword] = useState(false)
-  const [signupEmailChallengeId, setSignupEmailChallengeId] = useState<string | null>(null)
-  const [signupPhoneChallengeId, setSignupPhoneChallengeId] = useState<string | null>(null)
-  const [signupPhoneOtpChannel, setSignupPhoneOtpChannel] = useState<'whatsapp' | 'sms' | null>(null)
-  const [signupEmailOtp, setSignupEmailOtp] = useState('')
-  const [signupPhoneOtp, setSignupPhoneOtp] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
 
   useEffect(() => {
     if (recoveryLink && !recoveryLink.accessToken) notifyError(c.messages.invalidResetLink)
   }, [recoveryLink])
-
-  useEffect(() => {
-    if (!cameraStream || !selfieVideoRef.current) return
-    selfieVideoRef.current.srcObject = cameraStream
-    void selfieVideoRef.current.play().catch(() => undefined)
-  }, [cameraStream])
-
-  useEffect(() => () => cameraStream?.getTracks().forEach((track) => track.stop()), [cameraStream])
 
   useEffect(() => {
     document.body.classList.toggle('google-sign-in-disabled', !googleSignInEnabled)
@@ -115,65 +113,62 @@ export default function LoginScreen() {
     return () => document.body.classList.remove('google-sign-in-disabled')
   }, [recoveryLink])
 
-  async function choosePhoto(file: File | undefined) {
-    if (!file) return
-    try {
-      const bytes = await prepareSelfieJpeg(file)
-      const previewUrl = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }))
-      setSelfiePreview((previous) => {
-        if (previous) URL.revokeObjectURL(previous)
-        return previewUrl
-      })
-      setSelfieBytes(bytes)
-    } catch (photoError) {
-      setSelfieBytes(null)
-      notifyError(photoError instanceof Error ? photoError.message : c.selfie.unusable)
-    }
-  }
-
-  async function takeSelfie() {
-    try {
-      setCameraStream(await openFrontCamera())
-    } catch (cameraError) {
-      const reason = cameraError instanceof CameraUnavailableError ? cameraError.reason : 'failed'
-      notifyInfo(c.selfie.cameraNotice[reason])
-      photoInputRef.current?.click()
-    }
-  }
-
-  async function captureSelfie() {
-    const video = selfieVideoRef.current
-    if (!video) return
-    if (video.videoWidth === 0) {
-      notifyError(c.selfie.cameraStarting)
-      return
-    }
-    try {
-      const file = await captureFrameAsFile(video)
-      setCameraStream(null)
-      await choosePhoto(file)
-    } catch (captureError) {
-      notifyError(captureError instanceof Error ? captureError.message : c.selfie.unusable)
-    }
-  }
-
   function changeMode(nextMode: AuthMode) {
     setMode(nextMode)
+    if (nextMode !== 'login') setLoginMessage('')
   }
 
-  function captureLocation() {
-    if (!navigator.geolocation) {
-      notifyError(c.fields.location.unavailable)
+  async function requestPhoneCode() {
+    const requestedPhone = phone
+    if (!/^[6-9]\d{9}$/.test(requestedPhone)) {
+      notifyError('Enter a valid 10-digit mobile number first.')
       return
     }
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        setCoordinates({ latitude: position.coords.latitude, longitude: position.coords.longitude })
-        notifySuccess(c.fields.location.captured)
-      },
-      () => notifyError(c.fields.location.unavailable),
-      { enableHighAccuracy: false, timeout: 10_000 },
-    )
+    setRequestingCode('phone')
+    try {
+      const response = await authApi.requestSignupPhoneCode(requestedPhone)
+      if (phone !== requestedPhone) return
+      setPhoneChallengeId(response.challengeId)
+      setPhoneChannel(response.channel)
+      setPhoneOtp('')
+      setOtpDialog({
+        channel: 'mobile',
+        destination: `+91 ${requestedPhone}`,
+        deliveryMethod: response.channel,
+      })
+      notifySuccess(`Mobile verification code sent by ${response.channel === 'whatsapp' ? 'WhatsApp' : 'SMS'}.`)
+    } catch (error) {
+      notifyError(error instanceof Error ? error.message : c.messages.genericFailure)
+    } finally {
+      setRequestingCode(null)
+    }
+  }
+
+  async function requestEmailCode() {
+    const email = username.trim().toLowerCase()
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      notifyError('Enter a valid email address first.')
+      return
+    }
+    setRequestingCode('email')
+    try {
+      const response = await authApi.requestSignupEmailCode(email)
+      if (username.trim().toLowerCase() !== email) return
+      setEmailChallengeId(response.challengeId)
+      setEmailOtp('')
+      setOtpDialog({ channel: 'email', destination: email })
+      notifySuccess('Email verification code sent.')
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409 && error.code === 'ACCOUNT_EXISTS') {
+        setRoleToAdd(role as SignupRole)
+        setLoginMessage('This account already exists. Sign in to add your selected role.')
+        setMode('login')
+      } else {
+        notifyError(error instanceof Error ? error.message : c.messages.genericFailure)
+      }
+    } finally {
+      setRequestingCode(null)
+    }
   }
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
@@ -182,53 +177,24 @@ export default function LoginScreen() {
     setIsSubmitting(true)
     const normalizedUsername = username.trim().toLowerCase()
     try {
-      if (mode === 'verify-signup') {
-        if (!signupEmailChallengeId || !/^\d{6}$/.test(signupEmailOtp.trim())) {
-          notifyError('Enter the 6-digit code sent to your email.')
-          return
-        }
-        if (signupPhoneChallengeId && !/^\d{6}$/.test(signupPhoneOtp.trim())) {
-          notifyError('Enter the 6-digit code sent to your mobile number.')
-          return
-        }
-        const response = await authApi.verifySignupEmail({
-          email: normalizedUsername,
-          challengeId: signupEmailChallengeId,
-          otp: signupEmailOtp.trim(),
-          name: name.trim(),
-          ...(signupPhoneChallengeId ? {
-            phone,
-            phoneChallengeId: signupPhoneChallengeId,
-            phoneOtp: signupPhoneOtp.trim(),
-          } : {}),
-        })
-        if (response.approvalPending) {
-          notifySuccess(response.message ?? c.messages.accountCreatedAdminApproval)
-          setMode('login')
-          setPassword('')
-          return
-        }
-        if (!response.user?.role) throw new Error(c.messages.accountCreatedNoRole)
-        signIn({
-          username: response.user.username ?? response.user.email ?? normalizedUsername,
-          role: response.user.role,
-          adminRole: response.user.adminRole,
-          name: response.user.name ?? name.trim(),
-        }, response.accessToken ?? response.token)
-        navigate('home', { replace: true })
+      if (mode === 'role-choice') {
+        if (roleToAdd) await authApi.addRole(roleToAdd)
+        const response = await authApi.selectRole(role)
+        const selectedUser = normalizeAuthUser(response.user)
+        signIn(selectedUser, useAuthStore.getState().accessToken ?? undefined)
+        trackEvent('auth.login', { role: selectedUser.role, sessionId: sessionStorage.getItem('urban-tanker-analytics-session') ?? '' })
+        openWorkspace(selectedUser.role, { replace: true })
+        setRoleToAdd(null)
         return
       }
       if (mode === 'signup') {
-        if (!name.trim() || !normalizedUsername || password.length < 8 || !/^\d{10}$/.test(phone)) {
+        const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedUsername)
+        if (name.trim().length < 2 || name.trim().length > 60 || !/^[6-9]\d{9}$/.test(phone) || !validEmail || password.length < 8) {
           notifyError(c.messages.incompleteSignUp)
           return
         }
-        if (role === 'vendor' && (businessName.trim().length < 2 || serviceZone.trim().length < 2)) {
-          notifyError(c.messages.incompleteVendorSignUp)
-          return
-        }
-        if (role === 'driver' && driverLicenceNumber.trim().length < 3) {
-          notifyError(c.messages.incompleteDriverSignUp)
+        if (!phoneChallengeId || !/^\d{6}$/.test(phoneOtp) || !emailChallengeId || !/^\d{6}$/.test(emailOtp)) {
+          notifyError('Request and enter the 6-digit codes for both your mobile and email.')
           return
         }
         const response = await authApi.signup({
@@ -236,44 +202,16 @@ export default function LoginScreen() {
           password,
           name: name.trim(),
           phone,
-          role,
-          ...(role === 'vendor' ? { businessName: businessName.trim(), serviceZone: serviceZone.trim(), ...(coordinates ?? {}) } : {}),
-          ...(role === 'driver' ? { driverLicenceNumber: driverLicenceNumber.trim() } : {}),
-          selfieJpegBase64: selfieBytes ? base64FromBytes(selfieBytes) : undefined,
+          role: toApiAuthRole(role) as 'customer' | 'vendor' | 'driver' | 'admin',
+          phoneChallengeId,
+          phoneOtp,
+          emailChallengeId,
+          emailOtp,
         })
-        if (response.requiresEmailVerification) {
-          if (!response.challengeId) throw new Error('The email verification code was not created.')
-          if (response.phoneOtpSent && (!response.phoneChallengeId || !response.phoneOtpChannel)) {
-            throw new Error('The mobile verification code was not created.')
-          }
-          setSignupEmailChallengeId(response.challengeId)
-          setSignupPhoneChallengeId(
-            response.phoneOtpSent ? response.phoneChallengeId ?? null : null,
-          )
-          setSignupPhoneOtpChannel(
-            response.phoneOtpSent ? response.phoneOtpChannel ?? null : null,
-          )
-          setSignupEmailOtp('')
-          setSignupPhoneOtp('')
-          setMode('verify-signup')
-          notifyInfo(response.phoneOtpSent
-            ? 'Enter the verification codes sent to your email and mobile.'
-            : 'Enter the verification code sent to your email.')
-          return
-        }
-        if (!response.accessToken && !response.token) {
-          notifySuccess(response.approvalPending
-            ? c.messages.accountCreatedAdminApproval
-            : response.emailSent
-              ? c.messages.accountCreatedConfirmEmail
-              : c.messages.accountCreatedFollowEmail)
-          setMode('login')
-          setPassword('')
-          return
-        }
-        if (!response.user?.role) throw new Error(c.messages.accountCreatedNoRole)
-        signIn({ username: response.user.username ?? response.user.email ?? normalizedUsername, role: response.user.role, name: response.user.name ?? name.trim() }, response.accessToken ?? response.token)
-        navigate('home', { replace: true })
+        if (!response.accessToken || !response.user?.role) throw new Error(c.messages.accountCreatedNoRole)
+        const signedInUser = normalizeAuthUser(response.user)
+        signIn(signedInUser, response.accessToken)
+        openWorkspace(signedInUser.role, { replace: true })
         return
       }
       if (mode === 'reset') {
@@ -302,21 +240,28 @@ export default function LoginScreen() {
       if (testLogin.kind === 'authenticated') {
         signIn(testLogin.user)
         trackEvent('auth.login', { role: testLogin.user.role, sessionId: sessionStorage.getItem('urban-tanker-analytics-session') ?? '' })
-        navigate('home', { replace: true })
+        openWorkspace(testLogin.user.role, { replace: true })
         return
       }
       const response = await authApi.login(normalizedUsername, password)
       if (!response.user.role) throw new Error(c.messages.noWorkspaceRole)
-      if (response.user.role === 'driver') {
-        notifyInfo(c.messages.driverAppRequired)
+      if (!response.accessToken) throw new Error(c.messages.noWorkspaceRole)
+      const signedInUser = normalizeAuthUser(response.user)
+      const availableRoles = signedInUser.roles?.length ? signedInUser.roles : [signedInUser.role]
+      signIn(signedInUser, response.accessToken)
+      if (roleToAdd || availableRoles.length > 1) {
+        setRoleChoices(roleToAdd && !availableRoles.includes(roleToAdd) ? [...availableRoles, roleToAdd] : availableRoles)
+        setRole(roleToAdd ?? signedInUser.role)
+        setMode('role-choice')
         return
       }
-      signIn({ username: response.user.username ?? response.user.email ?? normalizedUsername, role: response.user.role, adminRole: response.user.adminRole, name: response.user.name ?? normalizedUsername }, response.accessToken ?? response.token)
-      trackEvent('auth.login', { role: response.user.role, sessionId: sessionStorage.getItem('urban-tanker-analytics-session') ?? '' })
-      navigate('home', { replace: true })
+      trackEvent('auth.login', { role: signedInUser.role, sessionId: sessionStorage.getItem('urban-tanker-analytics-session') ?? '' })
+      openWorkspace(signedInUser.role, { replace: true })
     } catch (submissionError) {
-      if (submissionError instanceof ApiError && submissionError.code === 'DRIVER_APP_REQUIRED') {
-        notifyInfo(c.messages.driverAppRequired)
+      if (mode === 'signup' && submissionError instanceof ApiError && submissionError.status === 409 && submissionError.code === 'ACCOUNT_EXISTS') {
+        setRoleToAdd(role as SignupRole)
+        setLoginMessage('This account already exists. Sign in to add your selected role.')
+        setMode('login')
       } else if (submissionError instanceof ApiError && ['ADMIN_ACCESS_PENDING', 'ADMIN_ACCESS_REJECTED', 'ADMIN_ACCESS_DEACTIVATED'].includes(submissionError.code ?? '')) {
         notifyError(submissionError.serverMessage ?? submissionError.message)
       } else {
@@ -329,70 +274,31 @@ export default function LoginScreen() {
 
   const isSignup = mode === 'signup'
   const isReset = mode === 'reset'
+  const isRoleChoice = mode === 'role-choice'
   const story = isSignup ? c.story.signUp : c.story.signIn
-  if (mode === 'verify-signup') {
-    return <section className="auth-screen">
-      <div className="auth-story">
-        <button className="auth-story-brand" onClick={() => navigate('home')} aria-label={c.shared.homeAriaLabel}>
-          <img className="brand-mark" src="/urban-tanker-mark.png" width={512} height={512} decoding="async" alt="" aria-hidden="true" />
-          <span>{c.shared.brandPrefix}<b>{c.shared.brandName}</b></span>
-        </button>
-        <div className="auth-story-content">
-          <p className="eyebrow">{c.shared.eyebrow}</p>
-          <h1>{c.story.signUp.titleLead}<em>{c.story.signUp.titleEmphasis}</em></h1>
-          <p>{c.story.signUp.copy}</p>
+  if (isRoleChoice) return <section className="auth-screen">
+    <div className="auth-story">
+      <button className="auth-story-brand" onClick={() => navigate('home')} aria-label={c.shared.homeAriaLabel}>
+        <img className="brand-mark" src="/urban-tanker-mark.png" width={512} height={512} decoding="async" alt="" aria-hidden="true" />
+        <span>{c.shared.brandPrefix}<b>{c.shared.brandName}</b></span>
+      </button>
+      <div className="auth-story-content"><p className="eyebrow">{c.shared.eyebrow}</p><h1>{c.story.signIn.titleLead}<em>{c.story.signIn.titleEmphasis}</em></h1><p>{c.story.signIn.copy}</p></div>
+      <div className="auth-orbit" aria-hidden="true" />
+    </div>
+    <div className="auth-panel"><div className="auth-panel-inner">
+      <p className="eyebrow">CHOOSE A WORKSPACE</p><h2>Where would you like to go?</h2><p className="auth-intro">This account has access to more than one role. Select the workspace you want to open.</p>
+      <form className="auth-form" onSubmit={submit}>
+        <div className="signup-role-grid" role="group" aria-label="Available workspaces">
+          {roleChoices.map((availableRole) => {
+            const option = signupRoles.find((candidate) => candidate.role === availableRole)
+            const label = option?.label ?? 'Dispatcher'
+            return <button key={availableRole} type="button" className={`signup-role-card${role === availableRole ? ' is-selected' : ''}`} aria-pressed={role === availableRole} onClick={() => setRole(availableRole)}><strong>{label}</strong><span>{option?.description ?? 'Coordinate deliveries and dispatch.'}</span></button>
+          })}
         </div>
-        <div className="auth-orbit" aria-hidden="true" />
-      </div>
-      <div className="auth-panel">
-        <div className="auth-panel-inner">
-          <p className="eyebrow">{c.panel.eyebrow.signUp}</p>
-          <h2>Verify your account</h2>
-          <p className="auth-intro">
-            Enter the email code{signupPhoneChallengeId ? ' and phone code' : ''} to finish creating your account.
-          </p>
-          <form className="auth-form" onSubmit={submit} noValidate>
-            <label htmlFor="signup-email-otp">Email verification code</label>
-            <input id="signup-email-otp" value={signupEmailOtp} onChange={(event) => setSignupEmailOtp(event.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" required />
-            {signupPhoneChallengeId && <>
-              <div className={`otp-delivery otp-delivery-${signupPhoneOtpChannel ?? 'unknown'}`} role="status">
-                {signupPhoneOtpChannel === 'whatsapp'
-                  ? <MessageCircle size={18} aria-hidden="true" />
-                  : <MessageSquare size={18} aria-hidden="true" />}
-                <span>
-                  {signupPhoneOtpChannel
-                    ? `We sent a code via ${signupPhoneOtpChannel === 'whatsapp' ? 'WhatsApp' : 'SMS'} to +91 ${phone}.`
-                    : `Enter the phone code sent to +91 ${phone}.`}
-                </span>
-              </div>
-              <label htmlFor="signup-phone-otp">Phone verification code</label>
-              <input id="signup-phone-otp" value={signupPhoneOtp} onChange={(event) => setSignupPhoneOtp(event.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete={signupPhoneOtpChannel === 'sms' ? 'one-time-code' : 'off'} maxLength={6} required />
-            </>}
-            <button className="button button-primary button-large" type="submit">Verify and continue <ArrowRight size={15} /></button>
-            <button className="button button-quiet" type="button" onClick={async () => {
-              try {
-                const result = await authApi.requestSignupEmailCode(username.trim().toLowerCase())
-                setSignupEmailChallengeId(result.challengeId)
-                notifyInfo('A new email verification code was sent.')
-              } catch (error) {
-                notifyError(error instanceof Error ? error.message : c.messages.genericFailure)
-              }
-            }}>Send a new email code</button>
-          </form>
-          <div className="auth-links">
-            <button type="button" onClick={() => {
-              setSignupEmailChallengeId(null)
-              setSignupPhoneChallengeId(null)
-              setSignupPhoneOtpChannel(null)
-              setSignupEmailOtp('')
-              setSignupPhoneOtp('')
-              setMode('login')
-            }}>{c.shared.backToLogin}</button>
-          </div>
-        </div>
-      </div>
-    </section>
-  }
+        <button className="button button-primary button-large" type="submit" disabled={isSubmitting}>{isSubmitting ? 'Please wait…' : 'Continue'} <ArrowRight size={15} /></button>
+      </form>
+    </div></div>
+  </section>
   if (mode === 'set-password') {
     return <PasswordResetForm
       onSubmit={submit}
@@ -428,9 +334,10 @@ export default function LoginScreen() {
       <div className="auth-panel">
         <button className="back-link" onClick={() => navigate('home')}><ArrowLeft size={14} /> {c.shared.backToHome}</button>
         <div className="auth-panel-inner">
-          <p className="eyebrow">{isSignup ? c.panel.eyebrow.signUp : c.panel.eyebrow.signIn}</p>
+          <p className="eyebrow">{isSignup ? c.panel.eyebrow.signUp : isReset ? 'PASSWORD RECOVERY' : c.panel.eyebrow.signIn}</p>
           <h2>{isSignup ? c.panel.title.signUp : isReset ? c.panel.title.reset : c.panel.title.signIn}</h2>
           <p className="auth-intro">{isSignup ? c.panel.intro.signUp : isReset ? c.panel.intro.reset : c.panel.intro.signIn}</p>
+          {loginMessage && <p className="login-message" role="status">{loginMessage}</p>}
           {!isSignup && !isReset && googleSignInEnabled && <>
             <button className="google-button" onClick={() => notifyInfo(c.google.note)}>{c.google.button} <span aria-hidden="true">{c.google.mark}</span></button>
             <p className="provider-note">{c.google.note}</p>
@@ -439,30 +346,29 @@ export default function LoginScreen() {
           <form className="auth-form" onSubmit={submit} noValidate>
             {isSignup && <>
               <label htmlFor="signup-name">{c.fields.fullName.label}</label>
-              <input id="signup-name" value={name} onChange={(event) => setName(event.target.value)} autoComplete="name" placeholder={c.fields.fullName.placeholder} required />
+              <input id="signup-name" value={name} onChange={(event) => setName(event.target.value)} autoComplete="name" placeholder={c.fields.fullName.placeholder} maxLength={60} required />
               <label htmlFor="signup-phone">{c.fields.phone.label}</label>
-              <input id="signup-phone" value={phone} onChange={(event) => setPhone(event.target.value.replace(/\D/g, '').slice(0, 10))} type="tel" inputMode="numeric" autoComplete="tel" placeholder={c.fields.phone.placeholder} required />
+              <input id="signup-phone" value={phone} onChange={(event) => { setPhone(event.target.value.replace(/\D/g, '').slice(0, 10)); setPhoneChallengeId(''); setPhoneOtp(''); setPhoneChannel(null) }} type="tel" inputMode="numeric" autoComplete="tel" placeholder={c.fields.phone.placeholder} maxLength={10} required disabled={requestingCode !== null} />
+              <button className="button button-quiet signup-code-button" type="button" onClick={() => void requestPhoneCode()} disabled={requestingCode !== null || isSubmitting}>{requestingCode === 'phone' ? 'Sending mobile code…' : phoneChallengeId ? 'Resend mobile code' : 'Send mobile code'}</button>
+              {phoneChallengeId && <div className="signup-code-entry">
+                <p className="signup-code-status" role="status">{phoneOtp ? 'Mobile code entered. It will be checked when you create your account.' : `Code sent by ${phoneChannel === 'whatsapp' ? 'WhatsApp' : 'SMS'}.`}</p>
+                <button className="signup-code-link" type="button" onClick={() => setOtpDialog({ channel: 'mobile', destination: `+91 ${phone}`, deliveryMethod: phoneChannel ?? undefined })}>{phoneOtp ? 'Change mobile code' : 'Enter mobile code'}</button>
+              </div>}
               <label htmlFor="signup-role">{c.fields.accountType.label}</label>
-              <select id="signup-role" value={role} onChange={(event) => setRole(event.target.value as SignupRole)}>
-                <option value="customer">{c.fields.accountType.options.customer}</option>
-                <option value="vendor">{c.fields.accountType.options.vendor}</option>
-                <option value="driver">{c.fields.accountType.options.driver}</option>
-                <option value="admin">{c.fields.accountType.options.admin}</option>
+              <select id="signup-role" className="signup-role-select" value={role} onChange={(event) => setRole(event.target.value as SignupRole)}>
+                {signupRoles.map((option) => <option key={option.role} value={option.role}>{option.label}</option>)}
               </select>
-              {role === 'vendor' && <>
-                <label htmlFor="signup-business">{c.fields.businessName.label}</label>
-                <input id="signup-business" value={businessName} onChange={(event) => setBusinessName(event.target.value)} autoComplete="organization" placeholder={c.fields.businessName.placeholder} required />
-                <label htmlFor="signup-zone">{c.fields.serviceZone.label}</label>
-                <input id="signup-zone" value={serviceZone} onChange={(event) => setServiceZone(event.target.value)} placeholder={c.fields.serviceZone.placeholder} required />
-                <button type="button" className="button button-quiet" onClick={captureLocation}>{coordinates ? c.fields.location.captured : c.fields.location.useCurrent}</button>
-              </>}
-              {role === 'driver' && <>
-                <label htmlFor="signup-driver-licence">{c.fields.driverLicenceNumber.label}</label>
-                <input id="signup-driver-licence" value={driverLicenceNumber} onChange={(event) => setDriverLicenceNumber(event.target.value)} autoComplete="off" placeholder={c.fields.driverLicenceNumber.placeholder} required />
-              </>}
+              <p className="signup-role-description">{signupRoles.find((option) => option.role === role)?.description}</p>
             </>}
-            <label htmlFor="login-username">{isSignup || isReset ? c.fields.email.label : c.fields.usernameOrEmail.label}</label>
-            <input id="login-username" value={username} onChange={(event) => setUsername(event.target.value)} type={isSignup || isReset ? 'email' : 'text'} autoComplete="username" autoCapitalize="none" spellCheck="false" placeholder={isSignup || isReset ? c.fields.email.placeholder : c.fields.usernameOrEmail.placeholder} required />
+            <label htmlFor="login-username">{isSignup ? c.fields.email.label : isReset ? c.fields.email.label : c.fields.usernameOrEmail.label}</label>
+            <input id="login-username" value={username} onChange={(event) => { setUsername(event.target.value); if (isSignup) { setEmailChallengeId(''); setEmailOtp('') } }} type={isSignup || isReset ? 'email' : 'text'} autoComplete="username" autoCapitalize="none" spellCheck="false" placeholder={isSignup || isReset ? c.fields.email.placeholder : 'Mobile number, email or username'} maxLength={isSignup ? 160 : undefined} required={isSignup || isReset} disabled={isSignup && requestingCode !== null} />
+            {isSignup && <>
+              <button className="button button-quiet signup-code-button" type="button" onClick={() => void requestEmailCode()} disabled={requestingCode !== null || isSubmitting}>{requestingCode === 'email' ? 'Sending email code…' : emailChallengeId ? 'Resend email code' : 'Send email code'}</button>
+              {emailChallengeId && <div className="signup-code-entry">
+                <p className="signup-code-status" role="status">{emailOtp ? 'Email code entered. It will be checked when you create your account.' : `Code sent to ${username.trim().toLowerCase()}.`}</p>
+                <button className="signup-code-link" type="button" onClick={() => setOtpDialog({ channel: 'email', destination: username.trim().toLowerCase() })}>{emailOtp ? 'Change email code' : 'Enter email code'}</button>
+              </div>}
+            </>}
             {!isReset && <>
               <label htmlFor="login-password">{c.fields.password.label}</label>
               <span className="password-field">
@@ -470,22 +376,6 @@ export default function LoginScreen() {
                 <button type="button" onClick={() => setShowPassword((visible) => !visible)} aria-label={showPassword ? c.shared.hidePassword : c.shared.showPassword}>{showPassword ? <EyeOff size={16} /> : <Eye size={16} />}</button>
               </span>
             </>}
-            {isSignup && <div className="selfie-upload">
-              <p className="selfie-upload-title">{c.selfie.title}</p>
-              <p className="selfie-upload-note">{c.selfie.note}</p>
-              {selfiePreview && <img className="selfie-upload-preview" src={selfiePreview} alt={c.selfie.previewAlt} decoding="async" width={120} height={120} />}
-              {cameraStream ? <div className="selfie-camera">
-                <video ref={selfieVideoRef} className="selfie-camera-video" playsInline muted />
-                <div className="selfie-upload-actions">
-                  <button type="button" className="button button-primary" onClick={() => void captureSelfie()}>{c.selfie.capture}</button>
-                  <button type="button" className="button button-quiet" onClick={() => setCameraStream(null)}>{c.selfie.cancelCamera}</button>
-                </div>
-              </div> : <div className="selfie-upload-actions">
-                <button type="button" className="button button-quiet" onClick={() => void takeSelfie()}>{c.selfie.takeSelfie}</button>
-                <button type="button" className="button button-quiet" onClick={() => photoInputRef.current?.click()}>{c.selfie.choosePhoto}</button>
-              </div>}
-              <input ref={photoInputRef} type="file" accept="image/*" hidden onChange={(event) => { void choosePhoto(event.target.files?.[0]); event.target.value = '' }} />
-            </div>}
             <button className="button button-primary button-large" type="submit" disabled={isSubmitting}>
               {isSubmitting ? 'Please wait…' : isSignup ? c.actions.createAccount : isReset ? c.actions.sendReset : c.actions.logIn}
               {!isSubmitting && (isSignup ? <ArrowRight size={15} /> : <LogIn size={15} />)}
@@ -502,6 +392,18 @@ export default function LoginScreen() {
           </div>
         </div>
       </div>
+      {otpDialog && <SignupOtpDialog
+        key={`${otpDialog.channel}-${otpDialog.destination}`}
+        channel={otpDialog.channel}
+        destination={otpDialog.destination}
+        deliveryMethod={otpDialog.deliveryMethod}
+        onClose={() => setOtpDialog(null)}
+        onUseCode={(code) => {
+          if (otpDialog.channel === 'mobile') setPhoneOtp(code)
+          else setEmailOtp(code)
+          setOtpDialog(null)
+        }}
+      />}
     </section>
   )
 }

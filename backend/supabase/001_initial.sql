@@ -28,6 +28,30 @@ revoke all on public.user_mpin_credentials from public, anon, authenticated;
 grant all on public.user_mpin_credentials to service_role;
 
 create table if not exists public.profiles (id uuid primary key references auth.users(id) on delete cascade, full_name text not null, phone_e164 text unique, role public.user_role not null default 'customer', admin_role text check (admin_role is null or admin_role in ('super_admin','operations','finance')), created_at timestamptz not null default now());
+create table if not exists public.profile_roles (
+  profile_id uuid not null references public.profiles(id) on delete cascade,
+  role public.user_role not null,
+  created_at timestamptz not null default now(),
+  primary key (profile_id, role)
+);
+create index if not exists profile_roles_role_profile_idx on public.profile_roles (role, profile_id);
+alter table public.profile_roles enable row level security;
+revoke all on public.profile_roles from public, anon, authenticated;
+grant all on public.profile_roles to service_role;
+create or replace function public.add_initial_profile_role()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  insert into public.profile_roles (profile_id, role)
+  values (new.id, new.role)
+  on conflict (profile_id, role) do nothing;
+  return new;
+end;
+$$;
+revoke all on function public.add_initial_profile_role() from public, anon, authenticated;
+grant execute on function public.add_initial_profile_role() to service_role;
+create trigger profiles_add_initial_role
+  after insert on public.profiles
+  for each row execute function public.add_initial_profile_role();
 create table if not exists public.vendors (id uuid primary key default gen_random_uuid(), owner_profile_id uuid references public.profiles(id) on delete set null, business_name text not null, phone_e164 text not null, service_zone text not null, latitude numeric(9,6), longitude numeric(9,6), is_online boolean not null default false, verification text not null default 'pending', created_at timestamptz not null default now(), constraint vendors_coordinates_pair_check check ((latitude is null) = (longitude is null) and (latitude is null or latitude between -90 and 90) and (longitude is null or longitude between -180 and 180)));
 create table if not exists public.vehicles (id uuid primary key default gen_random_uuid(), vendor_id uuid not null references public.vendors(id) on delete cascade, registration_number text not null unique, capacity_litres integer, supported_services text[] not null default '{}', is_active boolean not null default true, metadata jsonb not null default '{}');
 create table if not exists public.drivers (id uuid primary key default gen_random_uuid(), vendor_id uuid not null references public.vendors(id) on delete cascade, auth_user_id uuid unique references public.profiles(id) on delete set null, name text not null, mobile_e164 text not null, licence_number text not null, latitude numeric(9,6), longitude numeric(9,6), is_active boolean not null default false, is_online boolean not null default false, verification text not null default 'pending', metadata jsonb not null default '{}', constraint drivers_coordinates_pair_check check ((latitude is null) = (longitude is null) and (latitude is null or latitude between -90 and 90) and (longitude is null or longitude between -180 and 180)));
@@ -5069,4 +5093,16 @@ grant execute on function public.admin_update_notification_settings(uuid, intege
 alter table public.coupons
   add column if not exists max_discount_paise integer
   check (max_discount_paise is null or max_discount_paise >= 0);
+
+-- ===== Consolidated from 012_public_signup_roles.sql =====
+insert into public.profile_roles (profile_id, role)
+select id, role
+from public.profiles
+on conflict (profile_id, role) do nothing;
+
+alter table public.profiles
+  drop constraint if exists profiles_admin_role_check;
+alter table public.profiles
+  add constraint profiles_admin_role_check
+  check (admin_role is null or admin_role in ('super_admin', 'operations', 'finance'));
 

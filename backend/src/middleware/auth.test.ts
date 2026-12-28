@@ -43,9 +43,17 @@ describe('protected route role boundaries', () => {
   ])('%s role access returns the expected result', (role, allowed, expected) => {
     const next = vi.fn()
     const res = response()
-    requireRole(...allowed)({ profile: { role } } as never, res as never, next)
+    requireRole(...allowed)({ profile: { role, admin_role: role === 'admin' ? 'operations' : null } } as never, res as never, next)
     if (expected === 200) expect(next).toHaveBeenCalledOnce()
     else expect(res.status).toHaveBeenCalledWith(403)
+  })
+
+  it('does not grant an unassigned public admin access to admin-only routes', () => {
+    const next = vi.fn()
+    const res = response()
+    requireRole('admin')({ profile: { role: 'admin', admin_role: null } } as never, res as never, next)
+    expect(next).not.toHaveBeenCalled()
+    expect(res.status).toHaveBeenCalledWith(403)
   })
 
   describe('admin role permission boundaries', () => {

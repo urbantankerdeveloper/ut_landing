@@ -19,7 +19,7 @@ from `backend/` rather than executing the SQL directly; the guarded reset also
 empties every Supabase Storage bucket through the Storage API. Do not run it
 against a database or storage project containing data that must be kept. The
 migration runner does not apply or reconcile this reset script automatically.
-The canonical reset includes migrations 007-011 and records their current
+The canonical reset includes migrations 007-012 and records their current
 checksums after installation so a subsequent `npm run db:migrate` does not
 reapply those bundled changes. Keep the incremental migration files for
 databases that were not installed from the canonical reset.
@@ -78,3 +78,9 @@ values in the audit log. Apply it before enabling the notification settings UI.
 `011_coupon_max_discount.sql` adds the optional maximum discount amount used to
 cap percentage or flat coupon discounts during server-side booking quotes.
 Apply it before deploying coupon limit controls.
+
+`012_public_signup_roles.sql` records multiple roles per account and allows a
+publicly registered Admin account to exist without an assigned admin permission
+role. Unassigned Admin accounts can authenticate but remain blocked from
+privileged admin APIs until an existing admin assigns access. Apply it before
+deploying the shared sign-up and role-selection endpoints.

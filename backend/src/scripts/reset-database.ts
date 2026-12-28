@@ -18,6 +18,7 @@ const canonicalMigrationNames = [
   '009_admin_booking_controls.sql',
   '010_admin_notification_settings.sql',
   '011_coupon_max_discount.sql',
+  '012_public_signup_roles.sql',
 ]
 const canonicalMigrations = await Promise.all(canonicalMigrationNames.map(async (filename) => {
   const migrationSql = await readFile(join(process.cwd(), 'supabase', 'migrations', filename), 'utf8')

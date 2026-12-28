@@ -19,7 +19,7 @@ export const authContent = {
     signUp: {
       titleLead: 'Start with ',
       titleEmphasis: 'Urban Tanker.',
-      copy: 'Register to book and manage tanker services.',
+      copy: 'Choose your workspace and create your Urban Tanker account.',
     },
   },
   panel: {
@@ -34,7 +34,7 @@ export const authContent = {
     },
     intro: {
       signIn: 'Use your account credentials. Your role will route you automatically.',
-      signUp: 'Register to book, track, and manage your services.',
+      signUp: 'Verify your mobile and email, then choose the Urban Tanker workspace that fits you.',
       reset: 'We will send reset instructions if the account exists.',
     },
   },
@@ -57,9 +57,9 @@ export const authContent = {
       label: 'Account type',
       options: {
         customer: 'Customer',
-        vendor: 'Vendor (needs approval)',
-        driver: 'Driver Partner (needs approval)',
-        admin: 'Admin (needs approval)',
+        vendor: 'Vendor',
+        driver: 'Delivery Partner',
+        admin: 'Admin',
       },
     },
     businessName: {
