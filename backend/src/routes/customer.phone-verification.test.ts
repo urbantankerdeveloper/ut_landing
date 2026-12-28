@@ -199,6 +199,21 @@ describe('account phone verification on customer orders', () => {
     )).toBe(false)
   })
 
+  it('allows a phone-only account to update its name without inventing an email', async () => {
+    mocks.currentEmail = 'phone-user@phone.urbantanker.local'
+
+    const response = await request(buildApp()).patch('/profile').send({
+      name: 'Customer Name',
+    })
+
+    expect(response.status).toBe(200)
+    expect(response.body.email).toBe('')
+    expect(mocks.emailUpdates).toEqual([])
+    expect(mocks.calls.some(({ table, operations }) =>
+      table === 'profiles' && operations.some((operation) => operation.name === 'update'),
+    )).toBe(true)
+  })
+
   it('consumes a verified email challenge before saving an account email change', async () => {
     mocks.emailChallengeAvailable = true
 

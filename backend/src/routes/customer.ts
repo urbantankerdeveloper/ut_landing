@@ -876,7 +876,7 @@ router.get('/subscriptions', async (request, response) => {
   if (error) return databaseFailure(response, 'customer.database_error', error, 500)
   sendList(response, list, data ?? [], count)
 })
-router.get('/profile', async (request, response) => { const { data, error } = await supabase.from('profiles').select('full_name, phone_e164, phone_verified, phone_verified_at').eq('id', request.authUser!.id).single(); if (error) return databaseFailure(response, 'customer.database_error', error, 500); response.json({ name: data.full_name, email: request.authUser!.email ?? '', phone: String(data.phone_e164 ?? '').replace(/\D/g, '').slice(-10), phoneVerified: data.phone_verified === true || Boolean(data.phone_verified_at) }) })
+router.get('/profile', async (request, response) => { const { data, error } = await supabase.from('profiles').select('full_name, phone_e164, phone_verified, phone_verified_at').eq('id', request.authUser!.id).single(); if (error) return databaseFailure(response, 'customer.database_error', error, 500); const accountEmail = request.authUser!.email ?? ''; response.json({ name: data.full_name, email: accountEmail.endsWith('@phone.urbantanker.local') ? '' : accountEmail, phone: String(data.phone_e164 ?? '').replace(/\D/g, '').slice(-10), phoneVerified: data.phone_verified === true || Boolean(data.phone_verified_at) }) })
 router.post('/profile/selfie', express.raw({ type: 'image/jpeg', limit: selfieMaxBytes }), async (request, response) => {
   const customerId = request.authUser!.id
   const image = request.body
@@ -900,7 +900,7 @@ router.get('/profile/selfie', async (request, response) => {
 router.patch('/profile', async (request, response) => {
   const parsed = z.object({
     name: z.string().min(2).max(60),
-    email: z.string().trim().toLowerCase().email(),
+    email: z.string().trim().toLowerCase().email().optional(),
     phone: z.string().regex(/^\d{10}$/).optional(),
     phoneVerificationChallengeId: z.string().uuid().optional(),
     emailVerificationChallengeId: z.string().uuid().optional(),
@@ -909,8 +909,12 @@ router.patch('/profile', async (request, response) => {
   const userId = request.authUser!.id
   const { data: authAccount, error: authLookupError } = await supabase.auth.admin.getUserById(userId)
   if (authLookupError || !authAccount.user) return response.status(500).json({ error: 'The current account could not be checked.' })
-  const currentEmail = authAccount.user.email ?? request.authUser!.email
-  const emailChanged = currentEmail !== undefined && currentEmail !== parsed.data.email
+  const accountEmail = authAccount.user.email ?? request.authUser!.email
+  const currentEmail = accountEmail?.endsWith('@phone.urbantanker.local')
+    ? undefined
+    : accountEmail
+  const emailChanged =
+    parsed.data.email !== undefined && currentEmail !== parsed.data.email
   const profileUpdate: Record<string, unknown> = { full_name: parsed.data.name }
   let phoneChange: { phone: string; hadExistingPhone: boolean } | null = null
   if (parsed.data.phone !== undefined) {
@@ -957,6 +961,6 @@ router.patch('/profile', async (request, response) => {
       details: { hadExistingPhone: phoneChange.hadExistingPhone },
     })
   }
-  response.json({ name: data.full_name, email: emailChanged ? parsed.data.email : (currentEmail ?? parsed.data.email), phone: String(data.phone_e164 ?? '').replace(/\D/g, '').slice(-10), phoneVerified: data.phone_verified === true || Boolean(data.phone_verified_at) })
+  response.json({ name: data.full_name, email: emailChanged ? parsed.data.email : (currentEmail ?? ''), phone: String(data.phone_e164 ?? '').replace(/\D/g, '').slice(-10), phoneVerified: data.phone_verified === true || Boolean(data.phone_verified_at) })
 })
 export default router
