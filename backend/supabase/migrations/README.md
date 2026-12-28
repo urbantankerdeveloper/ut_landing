@@ -84,3 +84,7 @@ publicly registered Admin account to exist without an assigned admin permission
 role. Unassigned Admin accounts can authenticate but remain blocked from
 privileged admin APIs until an existing admin assigns access. Apply it before
 deploying the shared sign-up and role-selection endpoints.
+
+`013_driver_nearby_notification.sql` adds the per-booking atomic notification
+claim used to notify customers when their delivery partner is within 500 meters.
+Apply it before deploying the driver location notification change.

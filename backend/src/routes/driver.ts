@@ -18,7 +18,7 @@ import {
   emitRealtimeToAdmins,
   emitRealtimeToVendor,
 } from '../services/realtime.js'
-import { sendPushNotification } from '../services/pushNotifications.js'
+import { notifyCustomer } from '../services/customerNotifications.js'
 import { dispatchDriverOffers } from '../services/driverDispatch.js'
 
 const router = Router()
@@ -97,7 +97,7 @@ function numberOrNull(value: number | string | null | undefined) {
   return Number.isFinite(number) ? number : null
 }
 
-function distanceKm(
+function distanceMeters(
   first: { latitude: number; longitude: number } | null,
   second: { latitude: number; longitude: number } | null,
 ) {
@@ -108,7 +108,16 @@ function distanceKm(
   const a = Math.sin(latitudeDelta / 2) ** 2 +
     Math.cos(radians(first.latitude)) * Math.cos(radians(second.latitude)) *
       Math.sin(longitudeDelta / 2) ** 2
-  return Math.round(6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)) * 100) / 100
+  const boundedA = Math.min(1, Math.max(0, a))
+  return 6_371_000 * 2 * Math.atan2(Math.sqrt(boundedA), Math.sqrt(1 - boundedA))
+}
+
+function distanceKm(
+  first: { latitude: number; longitude: number } | null,
+  second: { latitude: number; longitude: number } | null,
+) {
+  const meters = distanceMeters(first, second)
+  return meters === null ? null : Math.round(meters / 1000 * 100) / 100
 }
 
 router.post('/register', async (request, response) => {
@@ -727,11 +736,19 @@ router.post('/location', async (request, response) => {
   if (driverError) return databaseFailure(response, 'driver.profile_lookup_failed', driverError, 500)
   if (!driver) return response.status(404).json({ error: 'Delivery partner profile not found.' })
 
-  let booking: { id: string; status: string; customer_id: string | null; vendor_id: string } | null = null
+  let booking: {
+    id: string
+    status: string
+    customer_id: string | null
+    vendor_id: string
+    reference: string
+    latitude: number | string | null
+    longitude: number | string | null
+  } | null = null
   if (parsed.data.bookingId) {
     const { data, error: bookingError } = await supabase
       .from('bookings')
-      .select('id,status,customer_id,vendor_id')
+      .select('id,status,customer_id,vendor_id,reference,latitude,longitude')
       .eq('id', parsed.data.bookingId)
       .eq('driver_id', driver.id)
       .maybeSingle()
@@ -776,6 +793,60 @@ router.post('/location', async (request, response) => {
       accuracy: parsed.data.accuracy,
       recorded_at: new Date().toISOString(),
     })
+
+    const customerLatitude = numberOrNull(booking.latitude)
+    const customerLongitude = numberOrNull(booking.longitude)
+    const proximityMeters = customerLatitude === null || customerLongitude === null
+      ? null
+      : distanceMeters(
+        { latitude: parsed.data.latitude, longitude: parsed.data.longitude },
+        { latitude: customerLatitude, longitude: customerLongitude },
+      )
+    if (booking.customer_id && proximityMeters !== null && proximityMeters <= 500) {
+      const claimedAt = new Date().toISOString()
+      const { data: claimedBooking, error: claimError } = await supabase
+        .from('bookings')
+        .update({ driver_nearby_notified_at: claimedAt })
+        .eq('id', booking.id)
+        .is('driver_nearby_notified_at', null)
+        .select('id')
+        .maybeSingle()
+      if (claimError) {
+        return databaseFailure(response, 'driver.nearby_notification_claim_failed', claimError, 500)
+      }
+
+      if (claimedBooking) {
+        try {
+          await notifyCustomer({
+            customerId: booking.customer_id,
+            eventType: 'booking_driver_nearby',
+            title: 'Your delivery partner is nearby',
+            detail: 'Your delivery partner is within 500 meters of your delivery location.',
+            bookingId: booking.id,
+            payload: {
+              reference: booking.reference,
+              distanceMeters: Math.round(proximityMeters),
+            },
+          })
+        } catch (notificationError) {
+          const { error: resetError } = await supabase
+            .from('bookings')
+            .update({ driver_nearby_notified_at: null })
+            .eq('id', booking.id)
+            .eq('driver_nearby_notified_at', claimedAt)
+          if (resetError) {
+            logger.error('driver.nearby_notification_claim_reset_failed', {
+              bookingId: booking.id,
+              error: resetError.message,
+            })
+          }
+          logger.warn('driver.nearby_notification_failed', {
+            bookingId: booking.id,
+            error: notificationError instanceof Error ? notificationError.message : 'Unknown error',
+          })
+        }
+      }
+    }
   }
   response.status(201).json({ updated: true })
 })

@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
   otpMatches: vi.fn(),
   invalidateAuthProfile: vi.fn(),
   notifyCustomerOfBookingStatus: vi.fn(),
+  notifyCustomer: vi.fn(),
   emitRealtime: vi.fn(),
   emitBookingLifecycleEvent: vi.fn(),
   emitRealtimeToBooking: vi.fn(),
@@ -103,6 +104,9 @@ vi.mock('../services/bookingLifecycle.js', () => ({
 }))
 vi.mock('../services/bookingNotifications.js', () => ({
   notifyCustomerOfBookingStatus: state.notifyCustomerOfBookingStatus,
+}))
+vi.mock('../services/customerNotifications.js', () => ({
+  notifyCustomer: state.notifyCustomer,
 }))
 vi.mock('../services/invoices.js', () => ({
   createInvoiceIfEligible: state.createInvoiceIfEligible,
@@ -297,6 +301,116 @@ describe('driver authentication and delivery APIs', () => {
 
     expect(response.status).toBe(404)
     expect(state.queryTables).toEqual(['drivers', 'bookings'])
+  })
+
+  it('notifies the customer once the delivery partner is within 500 meters', async () => {
+    setResults('drivers', { data: driver, error: null }, { data: null, error: null })
+    setResults(
+      'bookings',
+      {
+        data: {
+          id: bookingId,
+          status: 'en_route',
+          customer_id: 'customer-1',
+          vendor_id: driver.vendor_id,
+          reference: 'UT-1',
+          latitude: 12.9716,
+          longitude: 77.5946,
+        },
+        error: null,
+      },
+      { data: { id: bookingId }, error: null },
+    )
+    setResults('vendor_location_updates', { data: null, error: null })
+
+    const response = await request(buildApp())
+      .post('/api/driver/location')
+      .send({ bookingId, latitude: 12.9760966, longitude: 77.5946 })
+
+    expect(response.status).toBe(201)
+    expect(state.notifyCustomer).toHaveBeenCalledWith(expect.objectContaining({
+      customerId: 'customer-1',
+      eventType: 'booking_driver_nearby',
+      bookingId,
+      payload: expect.objectContaining({ reference: 'UT-1' }),
+    }))
+  })
+
+  it('does not notify when the delivery partner is outside 500 meters', async () => {
+    setResults('drivers', { data: driver, error: null }, { data: null, error: null })
+    setResults('bookings', {
+      data: {
+        id: bookingId,
+        status: 'en_route',
+        customer_id: 'customer-1',
+        vendor_id: driver.vendor_id,
+        reference: 'UT-1',
+        latitude: 12.9716,
+        longitude: 77.5946,
+      },
+      error: null,
+    })
+    setResults('vendor_location_updates', { data: null, error: null })
+
+    const response = await request(buildApp())
+      .post('/api/driver/location')
+      .send({ bookingId, latitude: 12.9761, longitude: 77.5946 })
+
+    expect(response.status).toBe(201)
+    expect(state.notifyCustomer).not.toHaveBeenCalled()
+    expect(state.queryTables.filter((table) => table === 'bookings')).toHaveLength(1)
+  })
+
+  it('does not notify when the booking has no customer coordinates', async () => {
+    setResults('drivers', { data: driver, error: null }, { data: null, error: null })
+    setResults('bookings', {
+      data: {
+        id: bookingId,
+        status: 'en_route',
+        customer_id: 'customer-1',
+        vendor_id: driver.vendor_id,
+        reference: 'UT-1',
+        latitude: null,
+        longitude: null,
+      },
+      error: null,
+    })
+    setResults('vendor_location_updates', { data: null, error: null })
+
+    const response = await request(buildApp())
+      .post('/api/driver/location')
+      .send({ bookingId, latitude: 12.9716, longitude: 77.5946 })
+
+    expect(response.status).toBe(201)
+    expect(state.notifyCustomer).not.toHaveBeenCalled()
+  })
+
+  it('does not send a duplicate nearby notification when the booking is already claimed', async () => {
+    setResults('drivers', { data: driver, error: null }, { data: null, error: null })
+    setResults(
+      'bookings',
+      {
+        data: {
+          id: bookingId,
+          status: 'en_route',
+          customer_id: 'customer-1',
+          vendor_id: driver.vendor_id,
+          reference: 'UT-1',
+          latitude: 12.9716,
+          longitude: 77.5946,
+        },
+        error: null,
+      },
+      { data: null, error: null },
+    )
+    setResults('vendor_location_updates', { data: null, error: null })
+
+    const response = await request(buildApp())
+      .post('/api/driver/location')
+      .send({ bookingId, latitude: 12.9716, longitude: 77.5946 })
+
+    expect(response.status).toBe(201)
+    expect(state.notifyCustomer).not.toHaveBeenCalled()
   })
 
   it('broadcasts the current driver location to the admin fleet room', async () => {
