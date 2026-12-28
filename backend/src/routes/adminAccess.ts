@@ -41,8 +41,10 @@ function requireAdmin(request: Parameters<typeof requireAuth>[0], response: Para
 }
 
 function approvalAdminOnly(request: Parameters<typeof requireAuth>[0], response: Parameters<typeof requireAuth>[1], next: Parameters<typeof requireAuth>[2]) {
-  if (!isEnabled()) return response.status(404).json({ error: 'Admin access requests are disabled.' })
-  return requireAdmin(request, response, next)
+  return requireAuth(request, response, (error?: unknown) => {
+    if (error) return next(error)
+    return requireAdminScope('dashboard')(request, response, next)
+  })
 }
 
 router.post('/requests', requestLimit, async (request, response) => {
@@ -126,6 +128,7 @@ router.get('/admins', requireAdmin, async (_request, response) => {
     return {
       id: profile.id,
       kind: 'admin',
+      role: 'admin',
       name: profile.full_name,
       admin_role: profile.admin_role,
       email: provisionedRequest?.email ?? authUser.user?.email ?? '',
@@ -225,19 +228,55 @@ router.patch('/admins/:id/role', requireAdmin, async (request, response) => {
 })
 
 router.get('/requests', approvalAdminOnly, async (_request, response) => {
-  const { data, error } = await supabase
-    .from('admin_access_requests')
-    .select('id,name,email,phone_e164,reason,status,requested_at')
-    .eq('status', 'pending')
-    .order('requested_at', { ascending: true })
-  if (error) {
+  const [{ data: requests, error: requestError }, { data: profiles, error: profileError }] = await Promise.all([
+    supabase
+      .from('admin_access_requests')
+      .select('id,name,email,phone_e164,reason,status,requested_at')
+      .in('status', ['pending', 'rejected'])
+      .order('requested_at', { ascending: true }),
+    supabase
+      .from('profiles')
+      .select('id,role,full_name,phone_e164,approval_status,admin_approval_status,created_at')
+      .in('role', ['admin', 'driver'])
+      .or('approval_status.eq.pending,admin_approval_status.eq.pending,approval_status.eq.rejected,admin_approval_status.eq.rejected')
+      .order('created_at', { ascending: true }),
+  ])
+  if (requestError || profileError) {
     logger.error('admin_access.request_list_failed', {
       requestId: response.locals.requestId,
-      error: error.message,
+      requestError: requestError?.message,
+      profileError: profileError?.message,
     })
     return response.status(500).json({ error: 'Admin access requests could not be loaded.' })
   }
-  return response.json(data ?? [])
+  const profileRequests = await Promise.all((profiles ?? []).map(async (profile) => {
+    const { data: authUser, error } = await authSupabase.auth.admin.getUserById(profile.id)
+    if (error) throw error
+    return {
+      id: profile.id,
+      kind: 'request',
+      role: profile.role,
+      name: profile.full_name,
+      email: authUser.user?.email ?? '',
+      phone_e164: profile.phone_e164,
+      reason: null,
+      status: profile.role === 'admin'
+        ? profile.admin_approval_status ?? profile.approval_status
+        : profile.approval_status,
+      requested_at: profile.created_at,
+    }
+  })).catch((error: unknown) => {
+    logger.error('admin_access.request_identity_lookup_failed', {
+      requestId: response.locals.requestId,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return null
+  })
+  if (!profileRequests) return response.status(500).json({ error: 'Admin access requests could not be loaded.' })
+  return response.json([
+    ...(requests ?? []).map((item) => ({ ...item, kind: 'request', role: 'admin' })),
+    ...profileRequests,
+  ])
 })
 
 router.patch('/requests/:id', approvalAdminOnly, async (request, response) => {
@@ -246,6 +285,42 @@ router.patch('/requests/:id', approvalAdminOnly, async (request, response) => {
   }
   const parsed = decisionSchema.safeParse(request.body)
   if (!parsed.success) return response.status(400).json({ error: 'Choose approve or reject.' })
+
+  const { data: profile, error: profileLookupError } = await supabase
+    .from('profiles')
+    .select('id,role,approval_status')
+    .eq('id', request.params.id)
+    .maybeSingle()
+  if (profileLookupError) {
+    logger.error('admin_access.signup_profile_lookup_failed', {
+      requestId: response.locals.requestId,
+      error: profileLookupError.message,
+    })
+    return response.status(500).json({ error: 'The request could not be reviewed. Please try again.' })
+  }
+  if (profile && (profile.role === 'admin' || profile.role === 'driver')) {
+    const update = {
+      approval_status: parsed.data.decision,
+      ...(profile.role === 'admin' ? { admin_approval_status: parsed.data.decision } : {}),
+    }
+    const { data: updated, error: updateError } = await supabase
+      .from('profiles')
+      .update(update)
+      .eq('id', profile.id)
+      .eq('approval_status', 'pending')
+      .select('id')
+      .maybeSingle()
+    if (updateError) {
+      logger.error('admin_access.signup_profile_review_failed', {
+        requestId: response.locals.requestId,
+        error: updateError.message,
+      })
+      return response.status(500).json({ error: 'The request could not be reviewed. Please try again.' })
+    }
+    if (!updated) return response.status(409).json({ error: 'This request is no longer waiting for review.' })
+    await invalidateAuthProfile(profile.id)
+    return response.json({ id: profile.id, status: parsed.data.decision })
+  }
 
   const now = new Date().toISOString()
   const { data: claimed, error: claimError } = await supabase

@@ -2,7 +2,7 @@ import { databaseFailure } from '../lib/httpErrors.js'
 import express, { Router, type Request, type Response } from 'express'
 import { z } from 'zod'
 import { requireAuth, requireRole } from '../middleware/auth.js'
-import { supabase } from '../supabase.js'
+import { authSupabase, supabase } from '../supabase.js'
 import { emitBookingLifecycleEvent, emitRealtime, emitRealtimeToBooking, emitRealtimeToUser, emitRealtimeToVendor } from '../services/realtime.js'
 import { notifyCustomer } from '../services/customerNotifications.js'
 import { notifyCustomerOfAssignment, notifyCustomerOfBookingPushStatus, notifyCustomerOfBookingStatus, notifyCustomerOfBookingWhatsApp } from '../services/bookingNotifications.js'
@@ -16,6 +16,7 @@ import { listWindow, sendList, type ListWindow } from '../lib/listParams.js'
 import { config } from '../config.js'
 import { createInvoiceIfEligible } from '../services/invoices.js'
 import { getCachedVendorId } from '../services/authCache.js'
+import { toE164IndianMobile } from '../lib/phone.js'
 import { emitParentOrderUpdate } from '../services/multiServiceOrderUpdates.js'
 import { notifyAssignedDriver } from '../services/driverDispatch.js'
 const exactCount = (range: ListWindow) => (range.mode === 'paged' ? { count: 'exact' as const } : undefined)
@@ -499,7 +500,76 @@ router.post('/location', async (request, response) => { const vendor = await ven
 router.patch('/vehicles/:id', async (request, response) => { const vendor = await vendorId(request.authUser!.id); const parsed = z.object({ registrationNumber: z.string().min(3).optional(), capacityLitres: z.number().int().positive().optional(), isActive: z.boolean().optional() }).safeParse(request.body); if (!vendor || !parsed.success) return response.status(400).json({ error: 'Invalid vehicle update' }); const { data, error } = await supabase.from('vehicles').update(Object.fromEntries(Object.entries({ registration_number: parsed.data.registrationNumber, capacity_litres: parsed.data.capacityLitres, is_active: parsed.data.isActive }).filter(([, value]) => value !== undefined))).eq('id', request.params.id).eq('vendor_id', vendor).select().single(); if (error) return databaseFailure(response, 'vendorExtended.database_error', error, 400); response.json(data) })
 router.post('/vehicles', async (request, response) => { const vendor = await vendorId(request.authUser!.id); const parsed = z.object({ registrationNumber: z.string().min(3).max(40), capacityLitres: z.number().int().positive(), isActive: z.boolean().default(true) }).safeParse(request.body); if (!vendor || !parsed.success) return response.status(400).json({ error: 'Invalid vehicle' }); const { data, error } = await supabase.from('vehicles').insert({ vendor_id: vendor, registration_number: parsed.data.registrationNumber, capacity_litres: parsed.data.capacityLitres, is_active: parsed.data.isActive }).select().single(); if (error) return databaseFailure(response, 'vendorExtended.database_error', error, 400); response.status(201).json(data) })
 router.patch('/drivers/:id', async (request, response) => { const vendor = await vendorId(request.authUser!.id); const parsed = z.object({ name: z.string().min(2).optional(), mobileE164: z.string().regex(/^\d{10}$/).optional(), licenceNumber: z.string().min(3).optional(), isActive: z.boolean().optional(), ...optionalCoordinateFields }).superRefine(requireCoordinatePair).safeParse(request.body); if (!vendor || !parsed.success) return response.status(400).json({ error: 'Invalid driver update' }); const { data, error } = await supabase.from('drivers').update(Object.fromEntries(Object.entries({ name: parsed.data.name, mobile_e164: parsed.data.mobileE164, licence_number: parsed.data.licenceNumber, is_active: parsed.data.isActive, latitude: parsed.data.latitude, longitude: parsed.data.longitude }).filter(([, value]) => value !== undefined))).eq('id', request.params.id).eq('vendor_id', vendor).select().single(); if (error) return databaseFailure(response, 'vendorExtended.database_error', error, 400); response.json(data) })
-router.post('/drivers', async (request, response) => { const vendor = await vendorId(request.authUser!.id); const parsed = z.object({ name: z.string().min(2).max(80), mobileE164: z.string().regex(/^\d{10}$/), licenceNumber: z.string().min(3).max(60), isActive: z.boolean().default(false), ...optionalCoordinateFields }).superRefine(requireCoordinatePair).safeParse(request.body); if (!vendor || !parsed.success) return response.status(400).json({ error: 'Invalid driver' }); const { data, error } = await supabase.from('drivers').insert({ vendor_id: vendor, name: parsed.data.name, mobile_e164: parsed.data.mobileE164, licence_number: parsed.data.licenceNumber, latitude: parsed.data.latitude, longitude: parsed.data.longitude, is_active: parsed.data.isActive }).select().single(); if (error) return databaseFailure(response, 'vendorExtended.database_error', error, 400); response.status(201).json(data) })
+router.post('/drivers', async (request, response) => {
+  const vendor = await vendorId(request.authUser!.id)
+  const parsed = z.object({
+    name: z.string().min(2).max(80),
+    mobileE164: z.string().regex(/^\d{10}$/),
+    licenceNumber: z.string().min(3).max(60),
+    email: z.string().trim().email().optional(),
+    isActive: z.boolean().default(false),
+    ...optionalCoordinateFields,
+  }).superRefine(requireCoordinatePair).safeParse(request.body)
+  if (!vendor || !parsed.success) return response.status(400).json({ error: 'Invalid driver' })
+
+  const phoneE164 = toE164IndianMobile(parsed.data.mobileE164)
+  let driverProfile: { id: string; full_name: string | null } | null = null
+  if (parsed.data.email) {
+    const { data: identities, error: identityLookupError } = await supabase.rpc('auth_user_by_email', {
+      p_email: parsed.data.email.trim().toLowerCase(),
+    })
+    if (identityLookupError) return databaseFailure(response, 'vendorExtended.driver_identity_lookup_failed', identityLookupError, 500)
+    const identity = (identities as Array<{ id: string; email_confirmed: boolean }> | null)?.[0]
+    if (!identity?.email_confirmed) return response.status(409).json({ error: 'No email-verified Driver Partner account was found for that email.' })
+    const { data, error: profileError } = await supabase
+      .from('profiles')
+      .select('id,full_name')
+      .eq('id', identity.id)
+      .eq('role', 'driver')
+      .eq('approval_status', 'approved')
+      .maybeSingle()
+    if (profileError) return databaseFailure(response, 'vendorExtended.driver_profile_lookup_failed', profileError, 500)
+    driverProfile = data
+  } else {
+    const { data, error: profileError } = await supabase
+      .from('profiles')
+      .select('id,full_name')
+      .eq('phone_e164', phoneE164)
+      .eq('phone_verified', true)
+      .eq('role', 'driver')
+      .eq('approval_status', 'approved')
+      .maybeSingle()
+    if (profileError) return databaseFailure(response, 'vendorExtended.driver_profile_lookup_failed', profileError, 500)
+    driverProfile = data
+  }
+
+  let authUserId: string | null = null
+  if (driverProfile) {
+    const { data: identity, error: identityError } = await authSupabase.auth.admin.getUserById(driverProfile.id)
+    if (identityError) return databaseFailure(response, 'vendorExtended.driver_identity_lookup_failed', identityError, 500)
+    const requestedLicence = identity.user?.user_metadata?.driver_licence_number
+    if (
+      typeof requestedLicence === 'string' &&
+      requestedLicence.trim().toLowerCase() !== parsed.data.licenceNumber.trim().toLowerCase()
+    ) {
+      return response.status(409).json({ error: 'The driving licence number does not match the approved driver request.' })
+    }
+    authUserId = driverProfile.id
+  }
+
+  const { data, error } = await supabase.from('drivers').insert({
+    vendor_id: vendor,
+    ...(authUserId ? { auth_user_id: authUserId } : {}),
+    name: parsed.data.name,
+    mobile_e164: parsed.data.mobileE164,
+    licence_number: parsed.data.licenceNumber,
+    latitude: parsed.data.latitude,
+    longitude: parsed.data.longitude,
+    is_active: parsed.data.isActive,
+  }).select().single()
+  if (error) return databaseFailure(response, 'vendorExtended.database_error', error, 400)
+  response.status(201).json(data)
+})
 router.post('/orders/:id/delivery/verify', async (request, response) => {
   const vendor = await vendorId(request.authUser!.id)
   const parsed = z.object({

@@ -3,6 +3,7 @@ import { apiFetch } from './client'
 export type AdminUserRecord = {
   id: string
   kind: 'admin' | 'request'
+  role?: 'admin' | 'driver'
   name: string
   email: string
   phone_e164: string | null
@@ -22,6 +23,16 @@ export const adminAccessApi = {
       body: JSON.stringify(payload),
     }),
   admins: () => apiFetch<AdminUserRecord[]>('/admin-access/admins', { silent: true }),
+  requests: async () => {
+    const requests = await apiFetch<AdminUserRecord[]>('/admin-access/requests', { silent: true })
+    return requests.map((request) => ({
+      ...request,
+      kind: 'request' as const,
+      is_active: null,
+      reviewed_by: null,
+      reviewed_at: null,
+    }))
+  },
   review: (id: string, decision: 'approved' | 'rejected') =>
     apiFetch<{ id: string; status: string }>(`/admin-access/requests/${encodeURIComponent(id)}`, {
       method: 'PATCH',

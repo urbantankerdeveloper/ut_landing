@@ -265,14 +265,14 @@ describe('POST /login admin access approval', () => {
     expect(response.body.user.role).toBe('admin')
   })
 
-  it('still checks active status when the approval feature flag is off', async () => {
+  it('still requires approval when the approval feature flag is off', async () => {
     config.featureFlags.admin_approval_required_enabled = false
     mocks.respond.mockImplementation((table, ops) => {
       if (table === 'profiles' && ops[ops.length - 1]?.name === 'single') {
         return { data: adminProfile, error: null }
       }
       if (table === 'profiles' && ops[ops.length - 1]?.name === 'maybeSingle') {
-        return { data: { is_active: false }, error: null }
+        return { data: { admin_approval_status: 'pending', is_active: true }, error: null }
       }
       return { data: null, error: null }
     })
@@ -283,7 +283,7 @@ describe('POST /login admin access approval', () => {
     })
 
     expect(response.status).toBe(403)
-    expect(response.body.code).toBe('ADMIN_ACCESS_DEACTIVATED')
+    expect(response.body.code).toBe('ADMIN_ACCESS_PENDING')
   })
 })
 
@@ -519,15 +519,28 @@ describe.each(['/refresh', '/mobile-refresh'])('%s admin access approval', (path
 describe('POST /signup', () => {
   const body = { email: 'new@example.com', password: 'longenough1', name: 'New User', phone: PHONE }
 
-  it('rejects public self-registration as admin', async () => {
-    config.ADMIN_REGISTRATION_KEY = 'known-admin-key'
+  it('creates admin accounts as pending approval requests', async () => {
     const response = await request(buildApp()).post('/signup').send({
       ...body,
       role: 'admin',
-      adminKey: 'wrong-key',
     })
-    expect(response.status).toBe(403)
-    expect(mocks.createUser).not.toHaveBeenCalled()
+    expect(response.status).toBe(201)
+    expect(response.body).toMatchObject({ role: 'admin', approvalPending: true, requiresEmailVerification: true })
+    expect(mocks.createUser).toHaveBeenCalledWith(expect.objectContaining({
+      email: body.email,
+      app_metadata: { role: 'admin' },
+    }))
+    expect(mocks.respond).toHaveBeenCalledWith('profiles', expect.arrayContaining([
+      expect.objectContaining({
+        name: 'upsert',
+        args: [expect.objectContaining({
+          role: 'admin',
+          admin_role: 'operations',
+          approval_status: 'pending',
+          admin_approval_status: 'pending',
+        })],
+      }),
+    ]))
   })
 
   it('creates an unconfirmed account and sends the email code, with the phone code skipped when SMS is off', async () => {
@@ -561,6 +574,45 @@ describe('POST /signup', () => {
     const response = await request(buildApp()).post('/signup').send(body)
     expect(response.status).toBe(201)
     expect(response.body.phoneOtpSent).toBe(false)
+  })
+})
+
+describe('POST /login Driver Partner platform', () => {
+  it('does not issue a web session for an approved Driver Partner account', async () => {
+    mocks.signInWithPassword.mockResolvedValue({
+      data: {
+        session: { access_token: 'access-token', refresh_token: 'refresh-token' },
+        user: { id: 'user-1', email: 'driver@example.com' },
+      },
+      error: null,
+    })
+    mocks.respond.mockImplementation((table, ops) => {
+      const last = ops[ops.length - 1]?.name
+      if (table === 'profiles' && last === 'single') {
+        return {
+          data: {
+            id: 'user-1',
+            role: 'driver',
+            full_name: 'Jordan Driver',
+            approval_status: 'approved',
+          },
+          error: null,
+        }
+      }
+      if (table === 'drivers' && last === 'maybeSingle') {
+        return { data: { id: 'driver-1', is_active: true, verification: 'approved' }, error: null }
+      }
+      return { data: null, error: null }
+    })
+
+    const response = await request(buildApp()).post('/login').send({
+      email: 'driver@example.com',
+      password: 'correct-password',
+    })
+
+    expect(response.status).toBe(403)
+    expect(response.body.code).toBe('DRIVER_APP_REQUIRED')
+    expect(response.headers['set-cookie']).toBeUndefined()
   })
 })
 
@@ -605,7 +657,7 @@ describe('partner phone OTP', () => {
 })
 
 describe('POST /email/verify-otp signup phone verification', () => {
-  it('rejects signup completion that bypasses phone verification', async () => {
+  it('allows email-verified signup to finish when phone OTP delivery was unavailable', async () => {
     mocks.rpc.mockImplementation(async (procedure: string) => {
       if (procedure === 'consume_email_otp_attempt') {
         return { data: [{ otp_hash: hashOtp('123456'), purpose: 'signup', user_id: 'user-1' }], error: null }
@@ -642,10 +694,10 @@ describe('POST /email/verify-otp signup phone verification', () => {
       name: 'New User',
     })
 
-    expect(response.status).toBe(400)
-    expect(response.body.error).toBe('Enter the verification code sent to this mobile number.')
-    expect(mocks.updateUserById).not.toHaveBeenCalled()
-    expect(mocks.signInWithPassword).not.toHaveBeenCalled()
+    expect(response.status).toBe(200)
+    expect(response.body.user.role).toBe('customer')
+    expect(response.body.user.phoneVerified).toBe(false)
+    expect(mocks.updateUserById).toHaveBeenCalledWith('user-1', { email_confirm: true })
   })
 
     it('rejects a duplicate phone before creating an email-OTP signup account', async () => {

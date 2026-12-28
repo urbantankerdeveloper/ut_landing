@@ -5,7 +5,7 @@ export const authContent = {
     brandName: 'Tanker',
     homeAriaLabel: 'Back to Urban Tanker home',
     backToHome: 'Back to Urban Tanker',
-    proof: 'Customer, vendor and admin experiences share one trusted delivery flow.',
+    proof: 'Customer, vendor, driver partner and admin accounts share one trusted delivery flow.',
     showPassword: 'Show password',
     hidePassword: 'Hide password',
     backToLogin: 'Back to login',
@@ -58,6 +58,7 @@ export const authContent = {
       options: {
         customer: 'Customer',
         vendor: 'Vendor (needs approval)',
+        driver: 'Driver Partner (needs approval)',
         admin: 'Admin (needs approval)',
       },
     },
@@ -68,6 +69,10 @@ export const authContent = {
     serviceZone: {
       label: 'Service zone',
       placeholder: 'e.g. Koramangala, Bengaluru',
+    },
+    driverLicenceNumber: {
+      label: 'Driving licence number',
+      placeholder: 'Enter your driving licence number',
     },
     location: {
       label: 'Location (optional)',
@@ -143,11 +148,13 @@ export const authContent = {
   messages: {
     incompleteSignUp: 'Complete all required account fields before continuing.',
     incompleteVendorSignUp: 'Enter your business name and service zone to create a vendor account.',
+    incompleteDriverSignUp: 'Enter a valid driving licence number to create a driver partner account.',
     accountCreatedAdminApproval: 'Account created. An existing admin must approve it before you can sign in.',
     accountCreatedConfirmEmail: 'Account created. Check your email and confirm your address before signing in.',
     accountCreatedFollowEmail: 'Account created. Follow the email instructions to finish registration.',
     accountCreatedNoRole: 'Your account was created but has no valid workspace role.',
     noWorkspaceRole: 'Your account has no valid workspace role.',
+    driverAppRequired: 'Driver Partner accounts must sign in using the Driver app.',
     enterEmailFirst: 'Enter your email address first.',
     resetRequested: 'If that account exists, reset instructions will be sent shortly.',
     passwordTooShort: 'Use a password with at least 8 characters.',

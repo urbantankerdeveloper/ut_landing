@@ -639,7 +639,6 @@ function blockUnapprovedAdminAccess(response: Response, profile: Pick<ProfileRow
     })
     return true
   }
-  if (!config.featureFlags.admin_approval_required_enabled) return false
   if (profile.admin_approval_status === 'approved') return false
   const rejected = profile.admin_approval_status === 'rejected'
   response.status(403).json({
@@ -1308,7 +1307,7 @@ router.post('/email/verify-otp', emailOtpVerifyLimit, async (request, response) 
   if (row.user_id) {
     const { data: profile, error: profileError } = await supabase
       .from('profiles')
-      .select('id,role,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required,approval_status')
+      .select('id,role,admin_role,admin_approval_status,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required,approval_status')
       .eq('id', row.user_id)
       .maybeSingle()
     if (profileError) {
@@ -1316,15 +1315,28 @@ router.post('/email/verify-otp', emailOtpVerifyLimit, async (request, response) 
       return response.status(500).json({ error: verificationFailedMessage })
     }
     let existing = profile as ProfileRow | null
-    if (existing?.role === 'admin') {
+    if (existing?.role === 'admin' && row.purpose !== 'signup') {
       return response.status(403).json({ error: 'Admin accounts must sign in with their password and email verification.' })
     }
-    if ((!existing || !isPhoneVerified(existing)) && (!phoneChallengeId || !phoneE164 || !phoneOtp)) {
+    const phoneChallengeProvided = Boolean(phoneChallengeId || phoneOtp)
+    if (
+      phoneChallengeProvided && (!phoneChallengeId || !phoneE164 || !phoneOtp) ||
+      (!existing || !isPhoneVerified(existing)) &&
+        (!phoneChallengeId || !phoneE164 || !phoneOtp) &&
+        !(row.purpose === 'signup' && existing)
+    ) {
       return response.status(400).json({ error: 'Enter the verification code sent to this mobile number.' })
     }
-    if (existing && !(await adminAccessAllowed(response, existing))) return
-    const pendingApproval = existing?.role === 'vendor' && existing.approval_status === 'pending'
-    if (!existing || (!['customer', 'vendor'].includes(existing.role) && !pendingApproval)) {
+    if (existing && row.purpose !== 'signup' && !(await adminAccessAllowed(response, existing))) return
+    const pendingApproval = existing !== null && (
+      (existing.role === 'admin' && existing.admin_approval_status !== 'approved') ||
+      (['vendor', 'driver'].includes(existing.role) && existing.approval_status !== 'approved')
+    )
+    if (
+      !existing ||
+      !['customer', 'vendor', 'driver', 'admin'].includes(existing.role) ||
+      (existing.role !== 'customer' && !pendingApproval && row.purpose === 'signup')
+    ) {
       return response.status(403).json({ error: 'This account cannot sign in here.' })
     }
     if (phoneChallengeId && phoneE164 && phoneOtp) {
@@ -1504,13 +1516,12 @@ router.post('/login', loginLimit, loginAccountLimit, async (request, response) =
   const { data: profile, error: profileError } = await supabase.from('profiles').select('id,role,admin_role,admin_approval_status,is_active,full_name,username,phone_e164,phone_verified,phone_verified_at,theme_mode,selfie_required,approval_status').eq('id', data.user.id).single()
   if (profileError || !profile) return response.status(403).json({ error: 'Account profile is unavailable.' })
   const adminProfile = profile as ProfileRow
-  if (profile.role === 'admin' && isElevatedAdmin(adminProfile)) {
-    if (!(await adminAccessAllowed(response, adminProfile))) return
-    return issueAdminMfaChallenge(response, adminProfile, data.user.email ?? email)
-  }
   if (!(await adminAccessAllowed(response, adminProfile))) return
-  if ((profile.role === 'admin' || profile.role === 'vendor') && profile.approval_status !== 'approved') {
+  if (['admin', 'vendor', 'driver'].includes(profile.role) && profile.approval_status !== 'approved') {
     return response.status(403).json({ error: adminApprovalPendingMessage })
+  }
+  if (profile.role === 'admin' && isElevatedAdmin(adminProfile)) {
+    return issueAdminMfaChallenge(response, adminProfile, data.user.email ?? email)
   }
   if (profile.role === 'vendor') {
     const { data: vendor, error: vendorLookupError } = await supabase.from('vendors').select('id').eq('owner_profile_id', profile.id).maybeSingle()
@@ -1532,20 +1543,29 @@ router.post('/login', loginLimit, loginAccountLimit, async (request, response) =
           return response.status(500).json({ error: 'Vendor profile could not be created.' })
         }
       }
-      if (profile.role === 'driver') {
-        const { data: driver, error: driverLookupError } = await supabase
-          .from('drivers')
-          .select('id,is_active,verification')
-          .eq('auth_user_id', profile.id)
-          .maybeSingle()
-        if (driverLookupError) {
-          logFailure('login.driver_lookup_failed', response.locals.requestId, driverLookupError.message)
-          return response.status(500).json({ error: 'Delivery partner profile could not be checked.' })
-        }
-        if (!driver || !driver.is_active || driver.verification !== 'approved') {
-          return response.status(403).json({ error: 'Your delivery partner account is not active.' })
-        }
-      }
+    }
+  }
+  if (profile.role === 'driver') {
+    const { data: driver, error: driverLookupError } = await supabase
+      .from('drivers')
+      .select('id,is_active,verification')
+      .eq('auth_user_id', profile.id)
+      .maybeSingle()
+    if (driverLookupError) {
+      logFailure('login.driver_lookup_failed', response.locals.requestId, driverLookupError.message)
+      return response.status(500).json({ error: 'Delivery partner profile could not be checked.' })
+    }
+    if (!driver) {
+      return response.status(403).json({ error: 'Your approved vendor must link your driver profile before sign-in.' })
+    }
+    if (!driver.is_active || driver.verification !== 'approved') {
+      return response.status(403).json({ error: 'Your delivery partner account is not active.' })
+    }
+    if (clientPlatformFromHeader(request.header('x-client-platform')) !== 'mobile') {
+      return response.status(403).json({
+        code: 'DRIVER_APP_REQUIRED',
+        error: 'Driver Partner accounts must sign in using the Driver app.',
+      })
     }
   }
   setRefreshCookie(response, data.session.refresh_token)
@@ -1560,7 +1580,8 @@ router.post('/signup', signupLimit, signupEmailLimit, async (request, response) 
     password: z.string().min(8).refine(passwordWithinBcryptLimit, 'Password must be 72 bytes or fewer.'),
     name: z.string().min(2).max(60),
     phone: phoneSchema,
-    role: z.enum(['customer', 'vendor', 'admin']).optional(),
+    role: z.enum(['customer', 'vendor', 'driver', 'admin']).optional(),
+    driverLicenceNumber: z.string().trim().min(3).max(60).regex(/^[A-Za-z0-9/-]+$/).optional(),
     businessName: z.string().trim().min(2).max(120).optional(),
     serviceZone: z.string().trim().min(2).max(120).optional(),
     latitude: z.number().finite().min(-90).max(90).optional(),
@@ -1571,9 +1592,9 @@ router.post('/signup', signupLimit, signupEmailLimit, async (request, response) 
   }).safeParse(request.body)
   if (!parsed.success) return response.status(400).json({ error: 'Invalid registration', details: parsed.error.flatten() })
   const role = parsed.data.role ?? 'customer'
-  if (role === 'admin') return response.status(403).json({ error: 'Admin accounts must be provisioned by a Super admin.' })
   if ((parsed.data.latitude === undefined) !== (parsed.data.longitude === undefined)) return response.status(400).json({ error: 'Latitude and longitude must be provided together.' })
   if (role === 'vendor' && (!parsed.data.businessName || !parsed.data.serviceZone)) return response.status(400).json({ error: 'Enter your business name and service zone to create a vendor account.' })
+  if (role === 'driver' && !parsed.data.driverLicenceNumber) return response.status(400).json({ error: 'Enter your driving licence number to create a driver partner account.' })
   const selfie = parsed.data.selfieJpegBase64 === undefined ? null : decodeSelfieJpeg(parsed.data.selfieJpegBase64)
   if (parsed.data.selfieJpegBase64 !== undefined && !selfie) return response.status(400).json({ error: 'Choose a JPEG photo.' })
   if (!isEmailConfigured()) return response.status(503).json({ error: 'Email confirmation is unavailable. Configure RESEND_API_KEY and MAIL_FROM, or SMTP_USER, SMTP_PASSWORD, and MAIL_FROM on the backend, then try again.' })
@@ -1589,7 +1610,12 @@ router.post('/signup', signupLimit, signupEmailLimit, async (request, response) 
     email: parsed.data.email,
     password: parsed.data.password,
     email_confirm: false,
-    user_metadata: { full_name: parsed.data.name, role, username },
+    user_metadata: {
+      full_name: parsed.data.name,
+      role,
+      username,
+      ...(role === 'driver' ? { driver_licence_number: parsed.data.driverLicenceNumber } : {}),
+    },
     app_metadata: { role },
   })
   if (error || !created.user) {
@@ -1597,12 +1623,14 @@ router.post('/signup', signupLimit, signupEmailLimit, async (request, response) 
     return response.status(400).json({ error: 'This email may already be registered. Try signing in.' })
   }
   const userId = created.user.id
+  const approvalRequired = role === 'vendor' || role === 'driver' || role === 'admin'
   const { error: profileError } = await supabase.from('profiles').upsert({
     id: userId,
     full_name: parsed.data.name,
     username,
     role,
-    approval_status: role === 'vendor' ? 'pending' : 'approved',
+    ...(role === 'admin' ? { admin_role: 'operations', admin_approval_status: 'pending' } : {}),
+    approval_status: approvalRequired ? 'pending' : 'approved',
     signup_platform: signupPlatform,
     theme_mode: themeMode,
   })
@@ -1684,7 +1712,7 @@ router.post('/signup', signupLimit, signupEmailLimit, async (request, response) 
     phoneChallengeId: phoneCode.challengeId,
     userId,
     role,
-    approvalPending: role === 'vendor',
+    approvalPending: approvalRequired,
     signupPlatform,
     themeMode,
   })

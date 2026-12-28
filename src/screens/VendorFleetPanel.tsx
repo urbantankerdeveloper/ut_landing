@@ -50,6 +50,7 @@ export function VendorFleetPanel({ mode, onNotice }: Props) {
       name: String(values.get('name')),
       mobileE164: String(values.get('mobileE164')),
       licenceNumber: String(values.get('licenceNumber')),
+      ...(String(values.get('email')).trim() ? { email: String(values.get('email')).trim() } : {}),
       isActive: false,
       ...coordinates,
     }, {
@@ -159,6 +160,7 @@ export function VendorFleetPanel({ mode, onNotice }: Props) {
       <form className="vendor-create-form" onSubmit={createDriverRecord}>
         <label>{c.fleet.drivers.name}<input name="name" placeholder={c.fleet.drivers.namePlaceholder} required /></label>
         <label>{c.fleet.drivers.mobile}<input name="mobileE164" inputMode="numeric" placeholder={c.fleet.drivers.mobilePlaceholder} required /></label>
+        <label>{c.fleet.drivers.email}<input name="email" type="email" autoComplete="email" /></label>
         <label>{c.fleet.drivers.licence}<input name="licenceNumber" placeholder={c.fleet.drivers.licenceNumberPlaceholder} required /></label>
         <CoordinatePickerField onNotice={onNotice} />
         <button className="button button-primary" disabled={createDriver.isPending}>{c.fleet.drivers.addDriver}</button>
