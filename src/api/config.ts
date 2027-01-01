@@ -8,6 +8,7 @@ const featureFlagNames = [
   'order_tracking_board_enabled',
   'vendor_earnings_realtime_enabled',
   'online_payment_enabled',
+  'cod_enabled',
   'manual_assignment_mode_enabled',
   'admin_availability_toggle_enabled',
   'admin_dashboard_v2_enabled',

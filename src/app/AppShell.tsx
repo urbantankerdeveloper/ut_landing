@@ -38,7 +38,10 @@ export function AppShell() {
 	useEffect(() => {
 		if (!user || (activeScreen !== 'login' && activeScreen !== 'account')) return
 		const from = (location.state as { from?: { pathname?: unknown; search?: unknown; hash?: unknown } } | null)?.from
-		if (typeof from?.pathname === 'string' && /^\/workspace\/(?:customer|vendor|dispatcher|admin)\/?$/.test(from.pathname)) {
+		if (typeof from?.pathname === 'string' && (
+			/^\/workspace\/(?:customer|vendor|dispatcher|admin)\/?$/.test(from.pathname)
+			|| /^\/track\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(from.pathname)
+		)) {
 			routerNavigate({
 				pathname: from.pathname,
 				search: typeof from.search === 'string' ? from.search : '',

@@ -384,7 +384,7 @@ async function createBookingAndNotifications(input: {
   const sendTrackingConfirmation = input.sendTrackingConfirmation
     ?? input.booking.payment_method !== 'gateway'
   if (result?.booking?.id && sendTrackingConfirmation) {
-    void notifyCustomerOfBooking(input.booking.customer_phone_e164, result.booking.id, input.reference)
+    void notifyCustomerOfBooking(result.booking.id, input.reference)
   }
   return result
 }
@@ -436,9 +436,8 @@ async function createMultiServiceBookings(input: {
     })
     void notifyCustomerOfBookingCreated(firstBooking.id)
   }
-  const customerPhone = input.data.phone ? toE164IndianMobile(input.data.phone) : null
   if (input.data.paymentMethod !== 'gateway') {
-    void notifyCustomerOfBooking(customerPhone, result.bookings[0]!.id, input.groupReference)
+    void notifyCustomerOfBooking(result.bookings[0]!.id, input.groupReference)
   }
   return { booking: result.bookings[0]!, bookings: result.bookings, created: result.created }
 }
@@ -572,7 +571,7 @@ export async function settleBookingCheckout(checkout: CheckoutRow, method: 'gate
       .maybeSingle()
     if (contactError) throw contactError
     if (bookingContact) {
-      await notifyCustomerOfBooking(bookingContact.customer_phone_e164, bookingContact.id, bookingContact.reference)
+      await notifyCustomerOfBooking(bookingContact.id, bookingContact.reference)
     }
   }
   if (method === 'cod' && checkout.provider_order_id) {
@@ -630,7 +629,8 @@ async function placeQuotedBooking(request: Request, response: Response, includeQ
     : undefined
   if (!parsed.data.paymentMethod) return response.status(400).json({ error: 'Choose a payment method: wallet, online payment, or cash on delivery.' })
   if (parsed.data.paymentMethod === 'wallet' && !config.featureFlags.wallet_enabled) return response.status(403).json({ error: 'Wallet is currently disabled. Choose another payment method.' })
-  if (parsed.data.paymentMethod === 'gateway' && !config.featureFlags.online_payment_enabled) return response.status(503).json({ error: 'Online payments are currently unavailable. Please choose cash on delivery.' })
+  if (parsed.data.paymentMethod === 'cod' && !config.featureFlags.cod_enabled) return response.status(403).json({ error: 'Cash on delivery is currently disabled. Choose another payment method.' })
+  if (parsed.data.paymentMethod === 'gateway' && !config.featureFlags.online_payment_enabled) return response.status(503).json({ error: 'Online payments are currently unavailable. Please choose another available payment method.' })
   if (!config.REQUIRE_BOOKING_PHONE_VERIFICATION) {
     const { data: profile, error } = await supabase.from('profiles').select('phone_e164').eq('id', customerId).maybeSingle()
     if (error) return databaseFailure(response, 'customer.phone_verification_failed', error, 500)
@@ -779,6 +779,7 @@ async function placeQuotedBooking(request: Request, response: Response, includeQ
 router.post('/orders', async (request, response) => placeQuotedBooking(request, response, false))
 router.post('/orders/quote', quoteLimit, async (request, response) => placeQuotedBooking(request, response, true))
 router.post('/checkouts/:checkoutId/cash-on-delivery', async (request, response) => {
+  if (!config.featureFlags.cod_enabled) return response.status(403).json({ error: 'Cash on delivery is currently disabled. Choose another payment method.' })
   const customerId = request.authUser!.id
   if (!(await requireAccountPhoneVerification(customerId, response))) return
   const { data: checkout, error } = await supabase.from('booking_checkouts').select('*').eq('id', request.params.checkoutId).eq('customer_id', customerId).maybeSingle()
@@ -877,7 +878,32 @@ router.get('/subscriptions', async (request, response) => {
   if (error) return databaseFailure(response, 'customer.database_error', error, 500)
   sendList(response, list, data ?? [], count)
 })
-router.get('/profile', async (request, response) => { const { data, error } = await supabase.from('profiles').select('full_name, phone_e164, phone_verified, phone_verified_at, avatar_path').eq('id', request.authUser!.id).single(); if (error) return databaseFailure(response, 'customer.database_error', error, 500); const avatarUrl = await signedProfileAvatarUrl(data.avatar_path); const accountEmail = request.authUser!.email ?? ''; response.json({ name: data.full_name, email: accountEmail.endsWith('@phone.urbantanker.local') ? '' : accountEmail, phone: String(data.phone_e164 ?? '').replace(/\D/g, '').slice(-10), phoneVerified: data.phone_verified === true || Boolean(data.phone_verified_at), avatarUrl }) })
+router.get('/profile', async (request, response) => { const { data, error } = await supabase.from('profiles').select('full_name, phone_e164, phone_verified, phone_verified_at, avatar_path, whatsapp_tracking_opt_in').eq('id', request.authUser!.id).single(); if (error) return databaseFailure(response, 'customer.database_error', error, 500); const avatarUrl = await signedProfileAvatarUrl(data.avatar_path); const accountEmail = request.authUser!.email ?? ''; response.json({ name: data.full_name, email: accountEmail.endsWith('@phone.urbantanker.local') ? '' : accountEmail, phone: String(data.phone_e164 ?? '').replace(/\D/g, '').slice(-10), phoneVerified: data.phone_verified === true || Boolean(data.phone_verified_at), whatsappTrackingOptIn: data.whatsapp_tracking_opt_in === true, avatarUrl }) })
+router.patch('/profile/tracking-message-consent', async (request, response) => {
+  const parsed = z.object({ whatsappTrackingOptIn: z.boolean() }).safeParse(request.body)
+  if (!parsed.success) return response.status(400).json({ error: 'Choose whether to receive WhatsApp delivery updates.' })
+  const userId = request.authUser!.id
+  const { data: profile, error: profileError } = await supabase
+    .from('profiles')
+    .select('role')
+    .eq('id', userId)
+    .maybeSingle()
+  if (profileError) return databaseFailure(response, 'customer.tracking_message_consent_profile_lookup_failed', profileError, 500)
+  if (!profile) return response.status(404).json({ error: 'Profile not found.' })
+  if (profile.role !== 'customer') return response.status(403).json({ error: 'Only customers can manage delivery message preferences.' })
+  const { data, error } = await supabase
+    .from('profiles')
+    .update({
+      whatsapp_tracking_opt_in: parsed.data.whatsappTrackingOptIn,
+      whatsapp_tracking_opt_in_at: parsed.data.whatsappTrackingOptIn ? new Date().toISOString() : null,
+    })
+    .eq('id', userId)
+    .select('whatsapp_tracking_opt_in')
+    .maybeSingle()
+  if (error) return databaseFailure(response, 'customer.tracking_message_consent_update_failed', error, 500)
+  if (!data) return response.status(404).json({ error: 'Profile not found.' })
+  response.json({ whatsappTrackingOptIn: data.whatsapp_tracking_opt_in === true })
+})
 router.post('/profile/avatar', express.raw({ type: 'image/jpeg', limit: profileAvatarMaxBytes }), async (request, response) => {
   const userId = request.authUser!.id
   const image = request.body
@@ -1023,6 +1049,6 @@ router.patch('/profile', async (request, response) => {
       details: { hadExistingPhone: phoneChange.hadExistingPhone },
     })
   }
-  response.json({ name: data.full_name, email: emailChanged ? parsed.data.email : (currentEmail ?? ''), phone: String(data.phone_e164 ?? '').replace(/\D/g, '').slice(-10), phoneVerified: data.phone_verified === true || Boolean(data.phone_verified_at) })
+  response.json({ name: data.full_name, email: emailChanged ? parsed.data.email : (currentEmail ?? ''), phone: String(data.phone_e164 ?? '').replace(/\D/g, '').slice(-10), phoneVerified: data.phone_verified === true || Boolean(data.phone_verified_at), whatsappTrackingOptIn: data.whatsapp_tracking_opt_in === true })
 })
 export default router

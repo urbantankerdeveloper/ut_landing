@@ -33,7 +33,6 @@ import adminNotificationRoutes from './routes/adminNotifications.js'
 import adminWhatsAppWebhookRoutes from './routes/adminWhatsAppWebhook.js'
 import deviceRoutes from './routes/devices.js'
 import dispatcherNotificationRoutes from './routes/dispatcherNotifications.js'
-import publicTrackingRoutes from './routes/publicTracking.js'
 import serviceEnquiryRoutes from './routes/serviceEnquiries.js'
 import configRoutes from './routes/config.js'
 import { errorHandler } from './middleware/errors.js'
@@ -81,11 +80,11 @@ app.use(helmet({
       defaultSrc: ["'self'"],
       baseUri: ["'self'"],
       formAction: ["'self'"],
-      scriptSrc: ["'self'", 'https://checkout.razorpay.com'],
+      scriptSrc: ["'self'", 'https://checkout.razorpay.com', 'https://maps.googleapis.com'],
       styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
       fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
-      imgSrc: ["'self'", 'data:', 'blob:', 'https://*.tile.openstreetmap.org', 'https://*.razorpay.com'],
-      connectSrc: ["'self'", 'https://nominatim.openstreetmap.org', 'https://*.razorpay.com'],
+      imgSrc: ["'self'", 'data:', 'blob:', 'https://*.tile.openstreetmap.org', 'https://*.razorpay.com', 'https://*.googleapis.com', 'https://*.gstatic.com', 'https://*.google.com'],
+      connectSrc: ["'self'", 'https://nominatim.openstreetmap.org', 'https://*.razorpay.com', 'https://maps.googleapis.com'],
       frameSrc: ['https://*.razorpay.com'],
       objectSrc: ["'none'"],
       frameAncestors: ["'none'"],
@@ -100,7 +99,7 @@ app.use(helmet({
 } }))
 app.use(requestObservability(config.SLOW_REQUEST_MS))
 app.use(createHealthRouter({ redisConfigured: Boolean(config.REDIS_URL) }))
-app.use('/api/config', configRoutes); app.use('/api/auth', authRoutes); app.use('/api/devices', deviceRoutes); app.use('/api/dispatcher', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), dispatcherNotificationRoutes); app.use('/api/public', publicTrackingRoutes); app.use('/api/service-enquiries', serviceEnquiryRoutes); app.use('/api/customer', customerRoutes); app.use('/api/customer', customerExtendedRoutes); app.use('/api/customer', multiServiceCustomerRoutes); app.use('/api/vendor', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), vendorRoutes); app.use('/api/vendor', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), vendorExtendedRoutes); app.use('/api/vendor', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), multiServiceVendorRoutes); app.use('/api/driver', driverRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminExtendedRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), multiServiceAdminRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminSmsTemplateRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminWhatsAppTemplateRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminEmailTemplateRoutes);
+app.use('/api/config', configRoutes); app.use('/api/auth', authRoutes); app.use('/api/devices', deviceRoutes); app.use('/api/dispatcher', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), dispatcherNotificationRoutes); app.use('/api/service-enquiries', serviceEnquiryRoutes); app.use('/api/customer', customerRoutes); app.use('/api/customer', customerExtendedRoutes); app.use('/api/customer', multiServiceCustomerRoutes); app.use('/api/vendor', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), vendorRoutes); app.use('/api/vendor', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), vendorExtendedRoutes); app.use('/api/vendor', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), multiServiceVendorRoutes); app.use('/api/driver', driverRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminExtendedRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), multiServiceAdminRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminSmsTemplateRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminWhatsAppTemplateRoutes); app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminEmailTemplateRoutes);
 app.use('/api/admin', ...(config.featureFlags.AUTH_MOUNT_ONCE ? [requireAuth] : []), adminNotificationRoutes);
 app.use('/api/admin-access', adminAccessRoutes);
 app.use('/api/payment', paymentRoutes); app.use('/api/uploads', uploadRoutes); app.use('/api/support', supportRoutes); app.use('/api/analytics', analyticsRoutes); app.use('/api/partner', partnerRoutes); app.use('/api/webhooks/whatsapp', adminWhatsAppWebhookRoutes); app.use(errorHandler)
@@ -207,13 +206,13 @@ async function handleConnection(socket: Socket) {
     try {
       const context = await contextReady
       if (!context) return
-      const { data: booking, error } = await supabase.from('bookings').select('customer_id,vendor_id').eq('id', bookingId).maybeSingle()
+      const { data: booking, error } = await supabase.from('bookings').select('customer_id,driver_id').eq('id', bookingId).maybeSingle()
       if (error) throw error
       if (!booking) return
       const isCustomer = booking.customer_id === socket.data.userId
       const isAdmin = context.role === 'admin'
-      const isVendor = Boolean(context.vendor?.id && booking.vendor_id === context.vendor.id)
-      if (isCustomer || isAdmin || isVendor) { joinedBookingRooms.add(bookingId); socket.join(`booking:${bookingId}`) }
+      const isAssignedDriver = Boolean(context.driver?.id && booking.driver_id === context.driver.id)
+      if (isCustomer || isAdmin || isAssignedDriver) { joinedBookingRooms.add(bookingId); socket.join(`booking:${bookingId}`) }
     } catch (error) {
       logger.warn('realtime.booking_room_join_failed', { userId: socket.data.userId, error: error instanceof Error ? error.message : String(error) })
     }

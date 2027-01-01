@@ -13,12 +13,7 @@ export type ResolvedTrackingLocation = {
   source: 'live' | 'registered'
 }
 
-const driverLocationStatuses = new Set([
-  'vendor_assigned',
-  'accepted',
-  'en_route',
-  'arrived',
-])
+const driverLocationStatuses = new Set(['en_route', 'arrived'])
 
 function isValidCoordinatePair(
   location: TrackingCoordinate | null | undefined,
@@ -41,6 +36,7 @@ export function resolveTrackingLocation(
   liveLocation: TrackingCoordinate | null | undefined,
   registeredDriverLocation: TrackingCoordinate | null | undefined,
 ): ResolvedTrackingLocation | null {
+  if (!driverLocationStatuses.has(status)) return null
   if (isValidCoordinatePair(liveLocation)) {
     return {
       latitude: liveLocation.latitude,
@@ -50,10 +46,7 @@ export function resolveTrackingLocation(
       source: 'live',
     }
   }
-  if (
-    !driverLocationStatuses.has(status) ||
-    !isValidCoordinatePair(registeredDriverLocation)
-  ) {
+  if (!isValidCoordinatePair(registeredDriverLocation)) {
     return null
   }
   return {

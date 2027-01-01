@@ -6,6 +6,7 @@ import { runAnalyticsRetentionSweep } from '../routes/analytics.js'
 import { runPaymentReconciliationSweep } from './paymentReconciliation.js'
 import { runMultiServiceOrderSweep } from '../routes/multiServiceOrders.js'
 import { runAdminNotificationOutboxSweep, runAdminUnassignedNotificationSweep } from './adminNotifications.js'
+import { runBookingTrackingMessageOutboxSweep } from './bookingTrackingMessages.js'
 export async function runReminderSweep() {
   const cutoff = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
   const { count, error } = await supabase.from('bookings').select('id', { count: 'exact', head: true }).eq('status', 'accepted').lte('scheduled_for', cutoff)
@@ -43,6 +44,7 @@ async function runAdminNotificationJobs() {
   const jobs = {
     adminNotifications: runAdminNotificationOutboxSweep,
     adminUnassignedNotifications: runAdminUnassignedNotificationSweep,
+    customerTrackingMessages: runBookingTrackingMessageOutboxSweep,
   }
   const names = Object.keys(jobs) as Array<keyof typeof jobs>
   const results = await Promise.allSettled(names.map((name) => jobs[name]()))

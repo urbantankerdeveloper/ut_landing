@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const state = vi.hoisted(() => ({
   results: new Map<string, unknown[]>(),
   writes: [] as Array<{ table: string; value: unknown }>,
+  calls: [] as Array<{ table: string; method: string; args: unknown[] }>,
   hashOtp: vi.fn(),
   sendTemplateWhatsApp: vi.fn(),
 }))
@@ -14,8 +15,9 @@ function queryBuilder(table: string) {
   const result = state.results.get(table)?.shift() ?? { data: null, error: null }
   const builder: Record<string, unknown> = {}
   for (const method of ['select', 'eq', 'update', 'insert', 'order', 'limit']) {
-    builder[method] = (value?: unknown) => {
-      if (method === 'update') state.writes.push({ table, value })
+    builder[method] = (...args: unknown[]) => {
+      state.calls.push({ table, method, args })
+      if (method === 'update') state.writes.push({ table, value: args[0] })
       return builder
     }
   }
@@ -82,6 +84,7 @@ function setResults(table: string, ...results: unknown[]) {
 beforeEach(() => {
   state.results.clear()
   state.writes.length = 0
+  state.calls.length = 0
   vi.clearAllMocks()
   state.hashOtp.mockImplementation((otp: string) => `hash:${otp}`)
   state.sendTemplateWhatsApp.mockResolvedValue({ queued: true })
@@ -103,6 +106,7 @@ describe('customer delivery OTP issuance for assigned drivers', () => {
       },
       error: null,
     })
+
     setResults('drivers', {
       data: { auth_user_id: 'driver-user-1' },
       error: null,
@@ -147,5 +151,91 @@ describe('customer delivery OTP issuance for assigned drivers', () => {
     expect(response.status).toBe(201)
     expect(response.body.otp).toMatch(/^\d{6}$/)
     expect(randomInt).toHaveBeenCalledWith(100000, 1000000)
+  })
+})
+
+describe('authenticated customer tracking', () => {
+  it('returns status only before a driver is assigned', async () => {
+    setResults('bookings', {
+      data: {
+        id: bookingId,
+        status: 'pending_vendor',
+        customer_id: 'customer-1',
+        driver_id: null,
+        vehicle_id: null,
+      },
+      error: null,
+    })
+
+    const response = await request(buildApp()).get(`/api/customer/orders/${bookingId}/tracking`)
+
+    expect(response.status).toBe(200)
+    expect(response.body).toEqual({ orderId: bookingId, status: 'pending_vendor', driverAssigned: false, trackingAvailable: false })
+    expect(state.calls).toContainEqual({ table: 'bookings', method: 'eq', args: ['customer_id', 'customer-1'] })
+  })
+
+  it('returns driver details only after assignment and live coordinates only after trip start', async () => {
+    setResults('bookings', {
+      data: {
+        id: bookingId,
+        status: 'en_route',
+        customer_id: 'customer-1',
+        driver_id: 'driver-1',
+        vehicle_id: 'vehicle-1',
+        latitude: 13.08,
+        longitude: 80.27,
+        scheduled_for: '2026-10-08T10:00:00.000Z',
+      },
+      error: null,
+    })
+    setResults('vendor_location_updates', {
+      data: { latitude: 13.09, longitude: 80.28, accuracy_metres: 15, recorded_at: '2026-10-08T09:30:00.000Z' },
+      error: null,
+    })
+    setResults('vehicles', { data: { registration_number: 'TN-01-AB-1234' }, error: null })
+    setResults('drivers', { data: { name: 'Ravi', mobile_e164: '+919000000000', latitude: 13.09, longitude: 80.28 }, error: null })
+
+    const response = await request(buildApp()).get(`/api/customer/orders/${bookingId}/tracking`)
+
+    expect(response.status).toBe(200)
+    expect(response.body).toMatchObject({
+      status: 'en_route',
+      driverAssigned: true,
+      vehicle: 'TN-01-AB-1234',
+      driver: 'Ravi',
+      driverPhone: '+919000000000',
+      latitude: 13.09,
+      customerLatitude: 13.08,
+    })
+  })
+
+  it.each(['delivered', 'cancelled'] as const)('returns status only after %s', async (status) => {
+    setResults('bookings', {
+      data: {
+        id: bookingId,
+        status,
+        customer_id: 'customer-1',
+        driver_id: 'driver-1',
+        vehicle_id: 'vehicle-1',
+        latitude: 13.08,
+        longitude: 80.27,
+      },
+      error: null,
+    })
+
+    const response = await request(buildApp()).get(`/api/customer/orders/${bookingId}/tracking`)
+
+    expect(response.status).toBe(200)
+    expect(response.body).toEqual({ orderId: bookingId, status, driverAssigned: false, trackingAvailable: false })
+    expect(state.calls.some(({ table }) => ['drivers', 'vehicles', 'vendor_location_updates'].includes(table))).toBe(false)
+  })
+
+  it('does not disclose another customer booking', async () => {
+    setResults('bookings', { data: null, error: null })
+
+    const response = await request(buildApp()).get(`/api/customer/orders/${bookingId}/tracking`)
+
+    expect(response.status).toBe(404)
+    expect(state.calls).toContainEqual({ table: 'bookings', method: 'eq', args: ['customer_id', 'customer-1'] })
   })
 })

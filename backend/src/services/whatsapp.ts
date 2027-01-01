@@ -200,6 +200,12 @@ function resolveCampaignName(key: SmsTemplateKey) {
     booking_status_update:
       config.COMBIRDS_CAMPAIGN_BOOKING_STATUS_UPDATE ??
       config.COMBIRDS_WABA_CAMPAIGN_NAME,
+    booking_tracking_active:
+      config.COMBIRDS_CAMPAIGN_BOOKING_TRACKING_ACTIVE ??
+      config.COMBIRDS_WABA_CAMPAIGN_NAME,
+    booking_tracking_terminal:
+      config.COMBIRDS_CAMPAIGN_BOOKING_TRACKING_TERMINAL ??
+      config.COMBIRDS_WABA_CAMPAIGN_NAME,
 
     vendor_acceptance:
       config.COMBIRDS_CAMPAIGN_VENDOR_ACCEPTANCE ??

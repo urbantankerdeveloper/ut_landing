@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { customerApi, type CreateBookingPayload, type CreateSupportRequestPayload } from '../api/customer'
+import { customerApi, type CreateBookingPayload, type CreateSupportRequestPayload, type CustomerProfile } from '../api/customer'
 import { customerDemoDataEnabled } from '../constants/demo'
 import { updateStoredUserProfile } from '../stores/authStore'
 import { useRealtimeInvalidation } from './useRealtimeInvalidation'
@@ -45,6 +45,16 @@ export function useCreatePaymentOrder() { return useMutation({ mutationFn: (payl
 export function useVerifyPayment() { const queryClient = useQueryClient(); return useMutation({ mutationFn: (payload: { orderId: string; paymentId: string; signature: string }) => customerApi.verifyPayment(payload), onSuccess: () => queryClient.invalidateQueries({ queryKey: customerQueryKeys.bookings }) }) }
 export function useCreateSupportRequest() { const queryClient = useQueryClient(); return useMutation({ mutationFn: (payload: CreateSupportRequestPayload) => customerApi.createSupportRequest(payload), onSuccess: () => queryClient.invalidateQueries({ queryKey: customerQueryKeys.support }) }) }
 export function useUpdateCustomerProfile() { const queryClient = useQueryClient(); return useMutation({ mutationFn: customerApi.updateProfile, onSuccess: (profile) => { queryClient.setQueryData(customerQueryKeys.profile, profile); updateStoredUserProfile(profile) } }) }
+export function useUpdateCustomerTrackingConsent() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: customerApi.updateTrackingMessageConsent,
+    onSuccess: ({ whatsappTrackingOptIn }) => queryClient.setQueryData<CustomerProfile>(
+      customerQueryKeys.profile,
+      (profile) => profile ? { ...profile, whatsappTrackingOptIn } : profile,
+    ),
+  })
+}
 export function useCustomerReschedule() { const queryClient = useQueryClient(); return useMutation({ mutationFn: (payload: { orderId: string; scheduledFor: string }) => customerApi.rescheduleBooking(payload.orderId, payload.scheduledFor), onSuccess: () => queryClient.invalidateQueries({ queryKey: customerQueryKeys.bookings }) }) }
 export function useCustomerCancel() { const queryClient = useQueryClient(); return useMutation({ mutationFn: (orderId: string) => customerApi.cancelBooking(orderId), onSuccess: () => queryClient.invalidateQueries({ queryKey: customerQueryKeys.bookings }) }) }
 export function useCustomerRating() { return useMutation({ mutationFn: (payload: { orderId: string; rating: number; review?: string }) => customerApi.rateBooking(payload.orderId, payload.rating, payload.review) }) }

@@ -353,7 +353,8 @@ customer.post('/multi-service-orders', async (request, response) => {
     ? parsed.data.notificationEmail
     : undefined
   if (parsed.data.paymentMethod === 'wallet' && !config.featureFlags.wallet_enabled) return response.status(403).json({ error: 'Wallet is currently disabled. Choose another payment method.' })
-  if (parsed.data.paymentMethod === 'gateway' && !config.featureFlags.online_payment_enabled) return response.status(503).json({ error: 'Online payments are currently unavailable. Please choose cash on delivery.' })
+  if (parsed.data.paymentMethod === 'cod' && !config.featureFlags.cod_enabled) return response.status(403).json({ error: 'Cash on delivery is currently disabled. Choose another payment method.' })
+  if (parsed.data.paymentMethod === 'gateway' && !config.featureFlags.online_payment_enabled) return response.status(503).json({ error: 'Online payments are currently unavailable. Please choose another available payment method.' })
   if (parsed.data.idempotencyKey) {
     const { data: previous, error: previousError } = await supabase.from('orders').select('id,legacy_booking_id')
       .eq('customer_id', customerId).eq('idempotency_key', parsed.data.idempotencyKey).maybeSingle()
