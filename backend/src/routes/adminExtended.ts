@@ -53,6 +53,169 @@ async function recordAdminAudit(
     metadata,
   })
 }
+const activeFleetBookingStatuses = ['vendor_assigned', 'accepted', 'en_route', 'arrived']
+const partnerAssetDocumentType = z.enum([
+  'profile_photo',
+  'aadhaar_card',
+  'driving_licence',
+  'vehicle_rc',
+  'vehicle_insurance',
+])
+const partnerAssetDocumentSchema = z.object({
+  documentType: partnerAssetDocumentType,
+  objectKey: z.string().min(1).max(500),
+})
+const partnerAssetUploadBatchSchema = z.string().uuid()
+
+function validPartnerAssetDocuments(
+  documents: Array<{ documentType: string; objectKey: string }>,
+  requiredTypes: readonly string[],
+  uploadBatchId: string,
+  adminId: string,
+) {
+  const expectedPrefix = `${adminId}/admin-partners/${uploadBatchId}/`
+  return documents.length === requiredTypes.length
+    && new Set(documents.map((document) => document.documentType)).size === requiredTypes.length
+    && requiredTypes.every((type) => documents.some((document) => document.documentType === type))
+    && documents.every((document) => {
+      if (!document.objectKey.startsWith(expectedPrefix)) return false
+      const fileName = document.objectKey.slice(expectedPrefix.length)
+      const extension = fileName.toLowerCase().split('.').pop()
+      return /^[A-Za-z0-9._-]+$/.test(fileName)
+        && !fileName.includes('..')
+        && ['pdf', 'jpg', 'jpeg', 'png', 'webp'].includes(extension ?? '')
+        && (document.documentType !== 'profile_photo' || extension !== 'pdf')
+    })
+}
+
+async function uploadedPartnerAssetDocumentsExist(
+  documents: Array<{ documentType: string; objectKey: string }>,
+) {
+  for (const document of documents) {
+    const segments = document.objectKey.split('/')
+    const fileName = segments.pop()!
+    const folder = segments.slice(1).join('/')
+    const { data, error } = await supabase.storage
+      .from('urban-tanker-documents')
+      .list(folder, { search: fileName, limit: 10 })
+    if (error) return { present: false, error }
+    const found = (data ?? []).some((file) =>
+      file.name === fileName &&
+      file.metadata !== null &&
+      file.metadata.size > 0 &&
+      file.metadata.size <= 10 * 1024 * 1024,
+    )
+    if (!found) return { present: false, error: null }
+  }
+  return { present: true, error: null }
+}
+
+async function driverProfilePhotoUrls(
+  drivers: Array<{ id: string; auth_user_id?: string | null }>,
+) {
+  const photoPaths = new Map<string, { bucket: string; path: string }>()
+  if (drivers.length === 0) return { urls: new Map<string, string>(), error: null }
+
+  const { data: documents, error: documentError } = await supabase.from('documents')
+    .select('owner_id,object_key,created_at')
+    .eq('owner_type', 'driver')
+    .eq('document_type', 'profile_photo')
+    .in('owner_id', drivers.map((driver) => driver.id))
+    .order('created_at', { ascending: false })
+  if (documentError) return { urls: new Map<string, string>(), error: documentError }
+  for (const document of documents ?? []) {
+    if (!photoPaths.has(document.owner_id)) {
+      photoPaths.set(document.owner_id, {
+        bucket: 'urban-tanker-documents',
+        path: document.object_key,
+      })
+    }
+  }
+
+  const missingDriverProfiles = drivers.filter(
+    (driver) => !photoPaths.has(driver.id) && driver.auth_user_id,
+  )
+  if (missingDriverProfiles.length > 0) {
+    const { data: profiles, error: profileError } = await supabase.from('profiles')
+      .select('id,avatar_path')
+      .in(
+        'id',
+        missingDriverProfiles.map((driver) => driver.auth_user_id!),
+      )
+    if (profileError) return { urls: new Map<string, string>(), error: profileError }
+    const profilePhotos = new Map(
+      (profiles ?? [])
+        .filter((profile) => profile.avatar_path)
+        .map((profile) => [profile.id, profile.avatar_path!]),
+    )
+    for (const driver of missingDriverProfiles) {
+      const path = profilePhotos.get(driver.auth_user_id!)
+      if (path) {
+        photoPaths.set(driver.id, { bucket: 'profile-avatars', path })
+      }
+    }
+  }
+
+  const urls = new Map<string, string>()
+  for (const [driverId, photo] of photoPaths) {
+    const { data, error } = await supabase.storage
+      .from(photo.bucket)
+      .createSignedUrl(photo.path, 60 * 60)
+    if (error || !data) return { urls: new Map<string, string>(), error: error ?? new Error('No signed profile photo URL returned.') }
+    urls.set(driverId, data.signedUrl)
+  }
+  return { urls, error: null }
+}
+
+async function getPartnerAssetDocuments(
+  ownerType: 'driver' | 'vehicle',
+  ownerId: string,
+  response: express.Response,
+) {
+  const { data: documents, error } = await supabase.from('documents')
+    .select('id,document_type,verification,expires_on,object_key,created_at')
+    .eq('owner_type', ownerType)
+    .eq('owner_id', ownerId)
+    .order('created_at', { ascending: true })
+  if (error) return databaseFailure(response, `adminExtended.${ownerType}_documents_failed`, error, 500)
+  const signedDocuments = await Promise.all((documents ?? []).map(async (document) => {
+    const { data, error: signError } = await supabase.storage
+      .from('urban-tanker-documents')
+      .createSignedUrl(document.object_key, 300)
+    if (signError || !data) return { error: signError }
+    return {
+      id: document.id,
+      name: document.object_key.split('/').pop() ?? document.object_key,
+      documentType: document.document_type,
+      verification: document.verification,
+      expiresOn: document.expires_on,
+      createdAt: document.created_at,
+      downloadUrl: data.signedUrl,
+      expiresInSeconds: 300,
+    }
+  }))
+  const signError = signedDocuments.find((document) => 'error' in document)?.error
+  if (signError) {
+    return failure(
+      response,
+      500,
+      'Partner documents could not be prepared for download.',
+      `adminExtended.${ownerType}_document_sign_failed`,
+      signError,
+    )
+  }
+  return response.json(signedDocuments)
+}
+
+async function activeFleetBooking(assetColumn: 'driver_id' | 'vehicle_id', assetId: string) {
+  return supabase
+    .from('bookings')
+    .select('id')
+    .eq(assetColumn, assetId)
+    .in('status', activeFleetBookingStatuses)
+    .limit(1)
+    .maybeSingle()
+}
 const legacyRouterAuth = (request: express.Request, response: express.Response, next: express.NextFunction) => config.featureFlags.AUTH_MOUNT_ONCE ? next() : requireAuth(request, response, next)
 const router = Router(); router.use(legacyRouterAuth, (request, response, next) => { const role = request.profile?.role; if (role === 'admin') return next(); if (role === 'dispatcher' && (/^\/alerts(?:\/[^/]+)?$/.test(request.path) || /^\/orders\/[^/]+(?:\/(assignment|status|cancel|reschedule|driver-contact|notify-customer|eligible-vehicles))?$/.test(request.path))) return next(); return response.status(403).json({ error: 'Insufficient permissions' }) }); router.use(['/system/health', '/storage/cleanup', '/services', '/services/:id/pricing', '/payments', '/payouts', '/dispatch-settings'], requireRole('admin'))
 router.use(['/dashboard-summary', '/availability-by-area', '/notifications'], requireAdminScope('dashboard'))
@@ -348,6 +511,59 @@ router.patch('/documents/:id/status', requireAdminScope('operations'), async (re
   if (auditError) return failure(response, 500, 'Document status was saved, but its audit record failed. Contact engineering.', 'adminExtended.document_audit_failed', auditError)
   response.json(data)
 })
+router.get('/vehicles/:id', async (request, response) => {
+  const id = z.string().uuid().safeParse(request.params.id)
+  if (!id.success) return response.status(400).json({ error: 'Invalid vehicle ID.' })
+  const { data, error } = await supabase.from('vehicles')
+    .select('id,vendor_id,vendors(business_name),registration_number,capacity_litres,supported_services,is_active,verification')
+    .eq('id', id.data)
+    .maybeSingle()
+  if (error) return databaseFailure(response, 'adminExtended.vehicle_lookup_failed', error, 500)
+  if (!data) return response.status(404).json({ error: 'Vehicle not found.' })
+  response.json(data)
+})
+router.get('/vehicles/:id/documents', async (request, response) => {
+  const id = z.string().uuid().safeParse(request.params.id)
+  if (!id.success) return response.status(400).json({ error: 'Invalid vehicle ID.' })
+  const { data: vehicle, error } = await supabase.from('vehicles')
+    .select('id')
+    .eq('id', id.data)
+    .maybeSingle()
+  if (error) return databaseFailure(response, 'adminExtended.vehicle_document_lookup_failed', error, 500)
+  if (!vehicle) return response.status(404).json({ error: 'Vehicle not found.' })
+  return getPartnerAssetDocuments('vehicle', id.data, response)
+})
+router.patch('/vehicles/:id/documents', async (request, response) => {
+  const id = z.string().uuid().safeParse(request.params.id)
+  const parsed = z.object({
+    uploadBatchId: partnerAssetUploadBatchSchema,
+    documents: z.array(partnerAssetDocumentSchema).length(2),
+  }).safeParse(request.body)
+  if (!id.success || !parsed.success) return response.status(400).json({ error: 'Invalid vehicle documents.' })
+  if (!validPartnerAssetDocuments(parsed.data.documents, ['vehicle_rc', 'vehicle_insurance'], parsed.data.uploadBatchId, request.authUser!.id)) {
+    return response.status(400).json({ error: 'Upload the vehicle RC and insurance copy before saving.' })
+  }
+  const uploadedFiles = await uploadedPartnerAssetDocumentsExist(parsed.data.documents)
+  if (uploadedFiles.error) return databaseFailure(response, 'adminExtended.vehicle_upload_lookup_failed', uploadedFiles.error, 500)
+  if (!uploadedFiles.present) return response.status(400).json({ error: 'The vehicle RC and insurance files must finish uploading before saving.' })
+  const { data: vehicle, error: lookupError } = await supabase.from('vehicles')
+    .select('id')
+    .eq('id', id.data)
+    .maybeSingle()
+  if (lookupError) return databaseFailure(response, 'adminExtended.vehicle_document_lookup_failed', lookupError, 500)
+  if (!vehicle) return response.status(404).json({ error: 'Vehicle not found.' })
+  const { data, error } = await supabase.from('documents').insert(
+    parsed.data.documents.map((document) => ({
+      owner_type: 'vehicle',
+      owner_id: vehicle.id,
+      document_type: document.documentType,
+      object_key: document.objectKey,
+      verification: 'pending',
+    })),
+  ).select('id,document_type,verification,created_at')
+  if (error) return databaseFailure(response, 'adminExtended.vehicle_documents_update_failed', error, 500)
+  response.status(201).json(data)
+})
 router.patch('/vehicles/:id/status', async (request, response) => {
   const id = z.string().uuid().safeParse(request.params.id)
   const parsed = z.object({
@@ -384,10 +600,108 @@ router.patch('/vehicles/:id/status', async (request, response) => {
   if (auditError) return failure(response, 500, 'Vehicle status was saved, but its audit record failed. Contact engineering.', 'adminExtended.vehicle_audit_failed', auditError)
   response.json(data)
 })
-router.patch('/vehicles/:id', async (request, response) => { const parsed = z.object({ registrationNumber: z.string().min(3).optional(), capacityLitres: z.number().int().positive().optional(), supportedServices: z.array(z.string()).optional() }).safeParse(request.body); if (!parsed.success) return response.status(400).json({ error: 'Invalid vehicle update' }); const { data, error } = await supabase.from('vehicles').update(Object.fromEntries(Object.entries({ registration_number: parsed.data.registrationNumber, capacity_litres: parsed.data.capacityLitres, supported_services: parsed.data.supportedServices }).filter(([, value]) => value !== undefined))).eq('id', request.params.id).select().single(); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400); response.json(data) })
+router.patch('/vehicles/:id', async (request, response) => {
+  const parsed = z.object({
+    vendorId: z.string().uuid().nullable().optional(),
+    registrationNumber: z.string().min(3).optional(),
+    capacityLitres: z.number().int().positive().optional(),
+    supportedServices: z.array(z.string()).optional(),
+  }).safeParse(request.body)
+  if (!parsed.success) return response.status(400).json({ error: 'Invalid vehicle update' })
+  const { data: current, error: lookupError } = await supabase
+    .from('vehicles')
+    .select('id,vendor_id')
+    .eq('id', request.params.id)
+    .maybeSingle()
+  if (lookupError) return databaseFailure(response, 'adminExtended.vehicle_lookup_failed', lookupError, 500)
+  if (!current) return response.status(404).json({ error: 'Vehicle not found.' })
+  if (parsed.data.vendorId !== undefined && parsed.data.vendorId !== current.vendor_id) {
+    const { data: activeBooking, error: bookingError } = await activeFleetBooking('vehicle_id', current.id)
+    if (bookingError) return databaseFailure(response, 'adminExtended.vehicle_assignment_lookup_failed', bookingError, 500)
+    if (activeBooking) return response.status(409).json({ error: 'A vehicle assigned to an active booking cannot be moved to another vendor.' })
+  }
+  const update = Object.fromEntries(Object.entries({
+    vendor_id: parsed.data.vendorId,
+    registration_number: parsed.data.registrationNumber,
+    capacity_litres: parsed.data.capacityLitres,
+    supported_services: parsed.data.supportedServices,
+  }).filter(([, value]) => value !== undefined))
+  const { data, error } = await supabase
+    .from('vehicles')
+    .update(update)
+    .eq('id', request.params.id)
+    .select()
+    .single()
+  if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400)
+  if (parsed.data.vendorId !== undefined && parsed.data.vendorId !== current.vendor_id) {
+    const { error: auditError } = await recordAdminAudit(
+      request.authUser!.id,
+      'vehicle.vendor_changed',
+      'vehicle',
+      request.params.id,
+      { oldVendorId: current.vendor_id, newVendorId: parsed.data.vendorId },
+    )
+    if (auditError) return failure(response, 500, 'Vehicle vendor was changed, but its audit record failed. Contact engineering.', 'adminExtended.vehicle_vendor_audit_failed', auditError)
+  }
+  response.json(data)
+})
 router.delete('/vehicles/:id', async (request, response) => { const { error } = await supabase.from('vehicles').delete().eq('id', request.params.id); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400); response.status(204).send() })
-router.post('/vehicles', async (request, response) => { const parsed = z.object({ vendorId: z.string().uuid(), registrationNumber: z.string().min(3), capacityLitres: z.number().int().positive(), supportedServices: z.array(z.string()).default([]) }).safeParse(request.body); if (!parsed.success) return response.status(400).json({ error: 'Invalid vehicle' }); const { data, error } = await supabase.from('vehicles').insert({ vendor_id: parsed.data.vendorId, registration_number: parsed.data.registrationNumber, capacity_litres: parsed.data.capacityLitres, supported_services: parsed.data.supportedServices, verification: 'pending' }).select().single(); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400); response.status(201).json(data) })
-router.get('/vehicles', async (request, response) => { const listRange = listWindow(request.query); const { data, error, count } = await supabase.from('vehicles').select('id,vendor_id,registration_number,capacity_litres,supported_services,is_active,verification', exactCount(listRange)).order('registration_number', { ascending: true }).range(listRange.from, listRange.to); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 500); sendList(response, listRange, data ?? [], count) })
+router.post('/vehicles', async (request, response) => {
+  const parsed = z.object({
+    vendorId: z.string().uuid().optional(),
+    registrationNumber: z.string().min(3),
+    capacityLitres: z.number().int().positive(),
+    supportedServices: z.array(z.string()).default([]),
+    uploadBatchId: partnerAssetUploadBatchSchema,
+    documents: z.array(partnerAssetDocumentSchema).length(2),
+  }).safeParse(request.body)
+  if (!parsed.success) return response.status(400).json({ error: 'Invalid vehicle' })
+  const requiredDocumentTypes = ['vehicle_rc', 'vehicle_insurance']
+  if (!validPartnerAssetDocuments(
+    parsed.data.documents,
+    requiredDocumentTypes,
+    parsed.data.uploadBatchId,
+    request.authUser!.id,
+  )) {
+    return response.status(400).json({ error: 'Upload the vehicle RC and insurance copy before creating the vehicle.' })
+  }
+  const uploadedFiles = await uploadedPartnerAssetDocumentsExist(parsed.data.documents)
+  if (uploadedFiles.error) return databaseFailure(response, 'adminExtended.vehicle_upload_lookup_failed', uploadedFiles.error, 500)
+  if (!uploadedFiles.present) return response.status(400).json({ error: 'The vehicle RC and insurance files must finish uploading before creating the vehicle.' })
+  const { data, error } = await supabase.from('vehicles').insert({
+    vendor_id: parsed.data.vendorId ?? null,
+    registration_number: parsed.data.registrationNumber,
+    capacity_litres: parsed.data.capacityLitres,
+    supported_services: parsed.data.supportedServices,
+    verification: 'pending',
+  }).select().single()
+  if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400)
+  const { error: documentError } = await supabase.from('documents').insert(
+    parsed.data.documents.map((document) => ({
+      owner_type: 'vehicle',
+      owner_id: data.id,
+      document_type: document.documentType,
+      object_key: document.objectKey,
+      verification: 'pending',
+    })),
+  )
+  if (documentError) {
+    const { error: rollbackError } = await supabase.from('vehicles').delete().eq('id', data.id)
+    if (rollbackError) logger.error('adminExtended.vehicle_document_rollback_failed', { vehicleId: data.id, error: rollbackError.message })
+    return databaseFailure(response, 'adminExtended.vehicle_documents_failed', documentError, 500)
+  }
+  response.status(201).json(data)
+})
+router.get('/vehicles', async (request, response) => {
+  const listRange = listWindow(request.query)
+  const { data, error, count } = await supabase
+    .from('vehicles')
+    .select('id,vendor_id,vendors(business_name),registration_number,capacity_litres,supported_services,is_active,verification', exactCount(listRange))
+    .order('registration_number', { ascending: true })
+    .range(listRange.from, listRange.to)
+  if (error) return databaseFailure(response, 'adminExtended.database_error', error, 500)
+  sendList(response, listRange, data ?? [], count)
+})
 router.patch('/drivers/:id/status', async (request, response) => {
   const id = z.string().uuid().safeParse(request.params.id)
   const parsed = z.object({
@@ -424,20 +738,184 @@ router.patch('/drivers/:id/status', async (request, response) => {
   if (auditError) return failure(response, 500, 'Driver status was saved, but its audit record failed. Contact engineering.', 'adminExtended.driver_audit_failed', auditError)
   response.json(data)
 })
-router.patch('/drivers/:id', async (request, response) => { const parsed = z.object({ name: z.string().min(2).optional(), mobileE164: z.string().regex(/^\d{10}$/).optional(), licenceNumber: z.string().min(3).optional(), ...optionalCoordinateFields }).superRefine(requireCoordinatePair).safeParse(request.body); if (!parsed.success) return response.status(400).json({ error: 'Invalid driver update' }); const { data, error } = await supabase.from('drivers').update(Object.fromEntries(Object.entries({ name: parsed.data.name, mobile_e164: parsed.data.mobileE164, licence_number: parsed.data.licenceNumber, latitude: parsed.data.latitude, longitude: parsed.data.longitude }).filter(([, value]) => value !== undefined))).eq('id', request.params.id).select().single(); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400); response.json(data) })
+router.patch('/drivers/:id', async (request, response) => {
+  const parsed = z.object({
+    vendorId: z.string().uuid().nullable().optional(),
+    name: z.string().min(2).optional(),
+    mobileE164: z.string().regex(/^\d{10}$/).optional(),
+    licenceNumber: z.string().min(3).optional(),
+    ...optionalCoordinateFields,
+  }).superRefine(requireCoordinatePair).safeParse(request.body)
+  if (!parsed.success) return response.status(400).json({ error: 'Invalid driver update' })
+  const { data: current, error: lookupError } = await supabase
+    .from('drivers')
+    .select('id,vendor_id,auth_user_id')
+    .eq('id', request.params.id)
+    .maybeSingle()
+  if (lookupError) return databaseFailure(response, 'adminExtended.driver_lookup_failed', lookupError, 500)
+  if (!current) return response.status(404).json({ error: 'Driver not found.' })
+  if (parsed.data.vendorId !== undefined && parsed.data.vendorId !== current.vendor_id) {
+    if (parsed.data.vendorId === null && current.auth_user_id) {
+      return response.status(409).json({ error: 'A driver with a sign-in must remain assigned to a vendor.' })
+    }
+    const { data: activeBooking, error: bookingError } = await activeFleetBooking('driver_id', current.id)
+    if (bookingError) return databaseFailure(response, 'adminExtended.driver_assignment_lookup_failed', bookingError, 500)
+    if (activeBooking) return response.status(409).json({ error: 'A driver assigned to an active booking cannot be moved to another vendor.' })
+  }
+  const update = Object.fromEntries(Object.entries({
+    vendor_id: parsed.data.vendorId,
+    name: parsed.data.name,
+    mobile_e164: parsed.data.mobileE164,
+    licence_number: parsed.data.licenceNumber,
+    latitude: parsed.data.latitude,
+    longitude: parsed.data.longitude,
+  }).filter(([, value]) => value !== undefined))
+  const { data, error } = await supabase
+    .from('drivers')
+    .update(update)
+    .eq('id', request.params.id)
+    .select()
+    .single()
+  if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400)
+  if (parsed.data.vendorId !== undefined && parsed.data.vendorId !== current.vendor_id) {
+    const { error: auditError } = await recordAdminAudit(
+      request.authUser!.id,
+      'driver.vendor_changed',
+      'driver',
+      request.params.id,
+      { oldVendorId: current.vendor_id, newVendorId: parsed.data.vendorId },
+    )
+    if (auditError) return failure(response, 500, 'Driver vendor was changed, but its audit record failed. Contact engineering.', 'adminExtended.driver_vendor_audit_failed', auditError)
+  }
+  response.json(data)
+})
 router.delete('/drivers/:id', async (request, response) => { const { error } = await supabase.from('drivers').delete().eq('id', request.params.id); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400); response.status(204).send() })
-router.post('/drivers', async (request, response) => { const parsed = z.object({ vendorId: z.string().uuid(), name: z.string().min(2), mobileE164: z.string().regex(/^\d{10}$/), licenceNumber: z.string().min(3), ...optionalCoordinateFields }).superRefine(requireCoordinatePair).safeParse(request.body); if (!parsed.success) return response.status(400).json({ error: 'Invalid driver' }); const { data, error } = await supabase.from('drivers').insert({ vendor_id: parsed.data.vendorId, name: parsed.data.name, mobile_e164: parsed.data.mobileE164, licence_number: parsed.data.licenceNumber, latitude: parsed.data.latitude, longitude: parsed.data.longitude, verification: 'pending', is_active: false }).select().single(); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400); response.status(201).json(data) })
+router.post('/drivers', async (request, response) => {
+  const parsed = z.object({
+    vendorId: z.string().uuid().optional(),
+    name: z.string().min(2),
+    mobileE164: z.string().regex(/^\d{10}$/),
+    licenceNumber: z.string().min(3),
+    ...optionalCoordinateFields,
+    uploadBatchId: partnerAssetUploadBatchSchema,
+    documents: z.array(partnerAssetDocumentSchema).length(3),
+  }).superRefine(requireCoordinatePair).safeParse(request.body)
+  if (!parsed.success) return response.status(400).json({ error: 'Invalid driver' })
+  const requiredDocumentTypes = ['profile_photo', 'aadhaar_card', 'driving_licence']
+  if (!validPartnerAssetDocuments(
+    parsed.data.documents,
+    requiredDocumentTypes,
+    parsed.data.uploadBatchId,
+    request.authUser!.id,
+  )) {
+    return response.status(400).json({ error: 'Upload the driver photo, Aadhaar card, and driving licence before creating the driver.' })
+  }
+  const uploadedFiles = await uploadedPartnerAssetDocumentsExist(parsed.data.documents)
+  if (uploadedFiles.error) return databaseFailure(response, 'adminExtended.driver_upload_lookup_failed', uploadedFiles.error, 500)
+  if (!uploadedFiles.present) return response.status(400).json({ error: 'The driver photo, Aadhaar card, and driving licence must finish uploading before creating the driver.' })
+  const { data, error } = await supabase.from('drivers').insert({
+    vendor_id: parsed.data.vendorId ?? null,
+    name: parsed.data.name,
+    mobile_e164: parsed.data.mobileE164,
+    licence_number: parsed.data.licenceNumber,
+    latitude: parsed.data.latitude,
+    longitude: parsed.data.longitude,
+    verification: 'pending',
+    is_active: false,
+  }).select().single()
+  if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400)
+  const { error: documentError } = await supabase.from('documents').insert(
+    parsed.data.documents.map((document) => ({
+      owner_type: 'driver',
+      owner_id: data.id,
+      document_type: document.documentType,
+      object_key: document.objectKey,
+      verification: 'pending',
+    })),
+  )
+  if (documentError) {
+    const { error: rollbackError } = await supabase.from('drivers').delete().eq('id', data.id)
+    if (rollbackError) logger.error('adminExtended.driver_document_rollback_failed', { driverId: data.id, error: rollbackError.message })
+    return databaseFailure(response, 'adminExtended.driver_documents_failed', documentError, 500)
+  }
+  response.status(201).json(data)
+})
+router.get('/drivers/:id', async (request, response) => {
+  const id = z.string().uuid().safeParse(request.params.id)
+  if (!id.success) return response.status(400).json({ error: 'Invalid driver ID.' })
+  const { data, error } = await supabase.from('drivers')
+    .select('id,vendor_id,auth_user_id,vendors(business_name),name,mobile_e164,licence_number,is_online,is_active,verification')
+    .eq('id', id.data)
+    .maybeSingle()
+  if (error) return databaseFailure(response, 'adminExtended.driver_lookup_failed', error, 500)
+  if (!data) return response.status(404).json({ error: 'Driver not found.' })
+  const photoResult = await driverProfilePhotoUrls([data])
+  if (photoResult.error) return databaseFailure(response, 'adminExtended.driver_profile_photo_failed', photoResult.error, 500)
+  const { auth_user_id, mobile_e164, ...safeData } = data
+  response.json({
+    ...safeData,
+    mobile_masked: maskAdminMobile(mobile_e164),
+    profile_photo_url: photoResult.urls.get(data.id) ?? null,
+  })
+})
+router.get('/drivers/:id/documents', async (request, response) => {
+  const id = z.string().uuid().safeParse(request.params.id)
+  if (!id.success) return response.status(400).json({ error: 'Invalid driver ID.' })
+  const { data: driver, error } = await supabase.from('drivers')
+    .select('id')
+    .eq('id', id.data)
+    .maybeSingle()
+  if (error) return databaseFailure(response, 'adminExtended.driver_document_lookup_failed', error, 500)
+  if (!driver) return response.status(404).json({ error: 'Driver not found.' })
+  return getPartnerAssetDocuments('driver', id.data, response)
+})
+router.patch('/drivers/:id/documents', async (request, response) => {
+  const id = z.string().uuid().safeParse(request.params.id)
+  const parsed = z.object({
+    uploadBatchId: partnerAssetUploadBatchSchema,
+    documents: z.array(partnerAssetDocumentSchema).length(3),
+  }).safeParse(request.body)
+  if (!id.success || !parsed.success) return response.status(400).json({ error: 'Invalid driver documents.' })
+  if (!validPartnerAssetDocuments(parsed.data.documents, ['profile_photo', 'aadhaar_card', 'driving_licence'], parsed.data.uploadBatchId, request.authUser!.id)) {
+    return response.status(400).json({ error: 'Upload the driver photo, Aadhaar card, and driving licence before saving.' })
+  }
+  const uploadedFiles = await uploadedPartnerAssetDocumentsExist(parsed.data.documents)
+  if (uploadedFiles.error) return databaseFailure(response, 'adminExtended.driver_upload_lookup_failed', uploadedFiles.error, 500)
+  if (!uploadedFiles.present) return response.status(400).json({ error: 'The driver photo, Aadhaar card, and driving licence must finish uploading before saving.' })
+  const { data: driver, error: lookupError } = await supabase.from('drivers')
+    .select('id')
+    .eq('id', id.data)
+    .maybeSingle()
+  if (lookupError) return databaseFailure(response, 'adminExtended.driver_document_lookup_failed', lookupError, 500)
+  if (!driver) return response.status(404).json({ error: 'Driver not found.' })
+  const { data, error } = await supabase.from('documents').insert(
+    parsed.data.documents.map((document) => ({
+      owner_type: 'driver',
+      owner_id: driver.id,
+      document_type: document.documentType,
+      object_key: document.objectKey,
+      verification: 'pending',
+    })),
+  ).select('id,document_type,verification,created_at')
+  if (error) return databaseFailure(response, 'adminExtended.driver_documents_update_failed', error, 500)
+  response.status(201).json(data)
+})
 router.get('/drivers', async (request, response) => {
   const listRange = listWindow(request.query)
   const { data, error, count } = await supabase
     .from('drivers')
-    .select('id,vendor_id,name,mobile_e164,latitude,longitude,is_online,is_active,verification', exactCount(listRange))
+    .select('id,vendor_id,auth_user_id,vendors(business_name),name,mobile_e164,latitude,longitude,is_online,is_active,verification', exactCount(listRange))
     .order('name', { ascending: true })
     .range(listRange.from, listRange.to)
   if (error) return databaseFailure(response, 'adminExtended.database_error', error, 500)
-  sendList(response, listRange, (data ?? []).map(({ mobile_e164, ...driver }) => ({
+  const driverRows = data ?? []
+  const photoResult = await driverProfilePhotoUrls(driverRows)
+  if (photoResult.error) return databaseFailure(response, 'adminExtended.driver_profile_photo_failed', photoResult.error, 500)
+  sendList(response, listRange, driverRows.map(({ mobile_e164, auth_user_id, ...driver }) => ({
     ...driver,
+    has_account: Boolean(auth_user_id),
     mobile_masked: maskAdminMobile(mobile_e164),
+    profile_photo_url: photoResult.urls.get(driver.id) ?? null,
   })), count)
 })
 router.get('/orders/:id', async (request, response) => {

@@ -19,7 +19,7 @@ import { isAllowedCorsOrigin } from '../lib/corsOrigins.js'
 import { limiterStore } from '../services/scaling.js'
 import { isPhoneVerificationRequired, isPhoneVerified, logPhoneVerificationAudit } from '../services/phoneVerification.js'
 import { invalidateAuthProfile } from '../services/authCache.js'
-import { signedProfileAvatarUrl } from '../services/profileAvatar.js'
+import { signedDriverProfilePhotoUrl, signedProfileAvatarUrl } from '../services/profileAvatar.js'
 
 const router = Router()
 const minute = 60 * 1000
@@ -667,9 +667,12 @@ type ProfileRow = {
   is_active?: boolean | null
 }
 
-async function profileAvatarField(profile: Pick<ProfileRow, 'avatar_path'>) {
+async function profileAvatarField(profile: Pick<ProfileRow, 'id' | 'role' | 'avatar_path'>) {
   const avatarUrl = await signedProfileAvatarUrl(profile.avatar_path)
-  return avatarUrl ? { avatarUrl } : {}
+  if (avatarUrl) return { avatarUrl }
+  if (profile.role !== 'driver') return {}
+  const driverAvatarUrl = await signedDriverProfilePhotoUrl(profile.id)
+  return driverAvatarUrl ? { avatarUrl: driverAvatarUrl } : {}
 }
 
 function blockUnapprovedAdminAccess(response: Response, profile: Pick<ProfileRow, 'role' | 'admin_role'> & { admin_approval_status?: string | null; is_active?: boolean | null }) {

@@ -87,6 +87,7 @@ async function findDriver(userId: string) {
     .from('drivers')
     .select('id,auth_user_id,vendor_id,name,mobile_e164,latitude,longitude,is_active,is_online,verification')
     .eq('auth_user_id', userId)
+    .not('vendor_id', 'is', null)
     .maybeSingle()
   return { driver: data as DriverRow | null, error }
 }
@@ -153,6 +154,7 @@ router.post('/register', async (request, response) => {
     .select('id,auth_user_id')
     .eq('mobile_e164', parsed.data.phone)
     .ilike('licence_number', parsed.data.licenceNumber)
+    .not('vendor_id', 'is', null)
     .eq('is_active', true)
     .eq('verification', 'approved')
     .maybeSingle()

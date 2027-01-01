@@ -5,7 +5,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const state = vi.hoisted(() => ({
   results: new Map<string, unknown[]>(),
   selects: [] as Array<{ table: string; columns: string }>,
+  mutations: [] as Array<{ table: string; operation: string; value: unknown }>,
   rpc: vi.fn(),
+  createSignedUrl: vi.fn(),
+  listStorage: vi.fn<(path: string, options: { search?: string }) => Promise<unknown>>(),
   emitRealtime: vi.fn(),
   notifyCustomerOfBookingStatus: vi.fn(),
 }))
@@ -27,8 +30,20 @@ function queryBuilder(table: string) {
   ]) {
     builder[method] = () => builder
   }
+  builder.delete = () => {
+    state.mutations.push({ table, operation: 'delete', value: null })
+    return builder
+  }
   builder.select = (columns: string) => {
     state.selects.push({ table, columns })
+    return builder
+  }
+  builder.insert = (value: unknown) => {
+    state.mutations.push({ table, operation: 'insert', value })
+    return builder
+  }
+  builder.update = (value: unknown) => {
+    state.mutations.push({ table, operation: 'update', value })
     return builder
   }
   builder.maybeSingle = () => Promise.resolve(result)
@@ -44,6 +59,12 @@ vi.mock('../supabase.js', () => ({
   supabase: {
     from: (table: string) => queryBuilder(table),
     rpc: (...args: unknown[]) => state.rpc(...args),
+    storage: {
+      from: () => ({
+        createSignedUrl: (...args: unknown[]) => state.createSignedUrl(...args),
+        list: (...args: [string, { search?: string }]) => state.listStorage(...args),
+      }),
+    },
   },
 }))
 vi.mock('../config.js', () => ({
@@ -126,7 +147,18 @@ const app = express().use(express.json()).use(adminExtendedRouter)
 beforeEach(() => {
   state.results.clear()
   state.selects = []
+  state.mutations = []
   state.rpc.mockReset()
+  state.createSignedUrl.mockReset()
+  state.createSignedUrl.mockResolvedValue({
+    data: { signedUrl: 'https://storage.example/short-lived' },
+    error: null,
+  })
+  state.listStorage.mockReset()
+  state.listStorage.mockImplementation((_path, options) => Promise.resolve({
+    data: [{ name: options.search, metadata: { size: 1024 } }],
+    error: null,
+  }))
   state.emitRealtime.mockReset()
   state.notifyCustomerOfBookingStatus.mockReset()
 })
@@ -191,6 +223,357 @@ describe('admin booking detail and reschedule endpoints', () => {
       .not.toContain('delivery_otp_hash')
     expect(state.selects.find((query) => query.table === 'payments')?.columns)
       .not.toContain('raw_webhook')
+  })
+
+  describe('admin fleet asset vendor assignment', () => {
+    it('returns driver details without exposing the full mobile number', async () => {
+      const driverId = '88888888-8888-4888-8888-888888888888'
+      state.results.set('drivers', [{
+        data: {
+          id: driverId,
+          name: 'Jordan Driver',
+          mobile_e164: '9876543210',
+          licence_number: 'DL123456',
+          verification: 'pending',
+        },
+        error: null,
+      }])
+
+      const response = await request(app).get(`/drivers/${driverId}`)
+
+      expect(response.status).toBe(200)
+      expect(response.body.name).toBe('Jordan Driver')
+      expect(response.body.mobile_masked).toContain('••')
+      expect(JSON.stringify(response.body)).not.toContain('9876543210')
+    })
+
+    it('returns a signed driver profile photo when one has been uploaded', async () => {
+      const driverId = '88888888-8888-4888-8888-888888888888'
+      const objectKey = 'admin-profile-id/admin-partners/upload/profile_photo.jpg'
+      state.results.set('drivers', [{
+        data: {
+          id: driverId,
+          name: 'Jordan Driver',
+          mobile_e164: '9876543210',
+          auth_user_id: null,
+          verification: 'pending',
+        },
+        error: null,
+      }])
+      state.results.set('documents', [{
+        data: [{ owner_id: driverId, object_key: objectKey }],
+        error: null,
+      }])
+
+      const response = await request(app).get(`/drivers/${driverId}`)
+
+      expect(response.status).toBe(200)
+      expect(response.body.profile_photo_url).toBe(
+        'https://storage.example/short-lived',
+      )
+      expect(JSON.stringify(response.body)).not.toContain(objectKey)
+    })
+
+    it('serves driver documents through short-lived signed URLs without exposing object keys', async () => {
+      const driverId = '88888888-8888-4888-8888-888888888888'
+      const objectKey = 'admin-profile-id/admin-partners/upload/aadhaar_card.pdf'
+      state.results.set('drivers', [{ data: { id: driverId }, error: null }])
+      state.results.set('documents', [{
+        data: [{
+          id: 'document-id',
+          document_type: 'aadhaar_card',
+          verification: 'pending',
+          expires_on: null,
+          object_key: objectKey,
+          created_at: '2026-12-29T00:00:00.000Z',
+        }],
+        error: null,
+      }])
+
+      const response = await request(app).get(`/drivers/${driverId}/documents`)
+
+      expect(response.status).toBe(200)
+      expect(response.body).toEqual([
+        expect.objectContaining({
+          id: 'document-id',
+          documentType: 'aadhaar_card',
+          downloadUrl: 'https://storage.example/short-lived',
+          expiresInSeconds: 300,
+        }),
+      ])
+      expect(JSON.stringify(response.body)).not.toContain(objectKey)
+      expect(state.createSignedUrl).toHaveBeenCalledWith(objectKey, 300)
+    })
+
+    it('creates drivers and vehicles without a vendor when required documents are supplied', async () => {
+      const uploadBatchId = '77777777-7777-4777-8777-777777777777'
+      state.results.set('drivers', [{
+        data: { id: 'driver-id', vendor_id: null, verification: 'pending' },
+        error: null,
+      }])
+      state.results.set('vehicles', [{
+        data: { id: 'vehicle-id', vendor_id: null, verification: 'pending' },
+        error: null,
+      }])
+
+      const driverResponse = await request(app).post('/drivers').send({
+        name: 'Jordan Driver',
+        mobileE164: '9876543210',
+        licenceNumber: 'DL123456',
+        uploadBatchId,
+        documents: [
+          { documentType: 'profile_photo', objectKey: `admin-profile-id/admin-partners/${uploadBatchId}/profile_photo.jpg` },
+          { documentType: 'aadhaar_card', objectKey: `admin-profile-id/admin-partners/${uploadBatchId}/aadhaar_card.pdf` },
+          { documentType: 'driving_licence', objectKey: `admin-profile-id/admin-partners/${uploadBatchId}/driving_licence.pdf` },
+        ],
+      })
+      const vehicleResponse = await request(app).post('/vehicles').send({
+        registrationNumber: 'KA01AB1234',
+        capacityLitres: 5000,
+        uploadBatchId,
+        documents: [
+          { documentType: 'vehicle_rc', objectKey: `admin-profile-id/admin-partners/${uploadBatchId}/vehicle_rc.pdf` },
+          { documentType: 'vehicle_insurance', objectKey: `admin-profile-id/admin-partners/${uploadBatchId}/vehicle_insurance.pdf` },
+        ],
+      })
+
+      expect(driverResponse.status).toBe(201)
+      expect(driverResponse.body.vendor_id).toBeNull()
+      expect(vehicleResponse.status).toBe(201)
+      expect(vehicleResponse.body.vendor_id).toBeNull()
+      expect(state.mutations.filter(({ table }) => table === 'drivers' || table === 'vehicles')).toEqual([
+        {
+          table: 'drivers',
+          operation: 'insert',
+          value: {
+            vendor_id: null,
+            name: 'Jordan Driver',
+            mobile_e164: '9876543210',
+            licence_number: 'DL123456',
+            latitude: undefined,
+            longitude: undefined,
+            verification: 'pending',
+            is_active: false,
+          },
+        },
+        {
+          table: 'vehicles',
+          operation: 'insert',
+          value: {
+            vendor_id: null,
+            registration_number: 'KA01AB1234',
+            capacity_litres: 5000,
+            supported_services: [],
+            verification: 'pending',
+          },
+        },
+      ])
+      expect(state.mutations.filter(({ table }) => table === 'documents').map(({ value }) => value)).toEqual([
+        [
+          {
+            owner_type: 'driver',
+            owner_id: 'driver-id',
+            document_type: 'profile_photo',
+            object_key: `admin-profile-id/admin-partners/${uploadBatchId}/profile_photo.jpg`,
+            verification: 'pending',
+          },
+          {
+            owner_type: 'driver',
+            owner_id: 'driver-id',
+            document_type: 'aadhaar_card',
+            object_key: `admin-profile-id/admin-partners/${uploadBatchId}/aadhaar_card.pdf`,
+            verification: 'pending',
+          },
+          {
+            owner_type: 'driver',
+            owner_id: 'driver-id',
+            document_type: 'driving_licence',
+            object_key: `admin-profile-id/admin-partners/${uploadBatchId}/driving_licence.pdf`,
+            verification: 'pending',
+          },
+        ],
+        [
+          {
+            owner_type: 'vehicle',
+            owner_id: 'vehicle-id',
+            document_type: 'vehicle_rc',
+            object_key: `admin-profile-id/admin-partners/${uploadBatchId}/vehicle_rc.pdf`,
+            verification: 'pending',
+          },
+          {
+            owner_type: 'vehicle',
+            owner_id: 'vehicle-id',
+            document_type: 'vehicle_insurance',
+            object_key: `admin-profile-id/admin-partners/${uploadBatchId}/vehicle_insurance.pdf`,
+            verification: 'pending',
+          },
+        ],
+      ])
+    })
+
+    it('rejects asset creation if required documents are missing or do not belong to the upload batch', async () => {
+      const missing = await request(app).post('/drivers').send({
+        name: 'Jordan Driver',
+        mobileE164: '9876543210',
+        licenceNumber: 'DL123456',
+      })
+      const invalid = await request(app).post('/vehicles').send({
+        registrationNumber: 'KA01AB1234',
+        capacityLitres: 5000,
+        uploadBatchId: '77777777-7777-4777-8777-777777777777',
+        documents: [
+          { documentType: 'vehicle_rc', objectKey: 'other-user/admin-partners/77777777-7777-4777-8777-777777777777/rc.pdf' },
+          { documentType: 'vehicle_insurance', objectKey: 'admin-profile-id/admin-partners/66666666-6666-4666-8666-666666666666/insurance.pdf' },
+        ],
+      })
+
+      expect(missing.status).toBe(400)
+      expect(invalid.status).toBe(400)
+      expect(state.mutations).toHaveLength(0)
+    })
+
+    it('does not create an asset until the uploaded document objects exist', async () => {
+      const uploadBatchId = '77777777-7777-4777-8777-777777777777'
+      state.listStorage.mockResolvedValue({ data: [], error: null })
+      const response = await request(app).post('/vehicles').send({
+        registrationNumber: 'KA01AB1234',
+        capacityLitres: 5000,
+        uploadBatchId,
+        documents: [
+          { documentType: 'vehicle_rc', objectKey: `admin-profile-id/admin-partners/${uploadBatchId}/vehicle_rc.pdf` },
+          { documentType: 'vehicle_insurance', objectKey: `admin-profile-id/admin-partners/${uploadBatchId}/vehicle_insurance.pdf` },
+        ],
+      })
+
+      expect(response.status).toBe(400)
+      expect(response.body.error).toContain('finish uploading')
+      expect(state.mutations).toHaveLength(0)
+    })
+
+    it('allows admins to replace the required asset documents', async () => {
+      const driverId = '88888888-8888-4888-8888-888888888888'
+      const vehicleId = '99999999-9999-4999-8999-999999999999'
+      const uploadBatchId = '77777777-7777-4777-8777-777777777777'
+      state.results.set('drivers', [{ data: { id: driverId }, error: null }])
+      state.results.set('vehicles', [{ data: { id: vehicleId }, error: null }])
+
+      const driverResponse = await request(app)
+        .patch(`/drivers/${driverId}/documents`)
+        .send({
+          uploadBatchId,
+          documents: [
+            { documentType: 'profile_photo', objectKey: `admin-profile-id/admin-partners/${uploadBatchId}/profile_photo.jpg` },
+            { documentType: 'aadhaar_card', objectKey: `admin-profile-id/admin-partners/${uploadBatchId}/aadhaar_card.pdf` },
+            { documentType: 'driving_licence', objectKey: `admin-profile-id/admin-partners/${uploadBatchId}/driving_licence.pdf` },
+          ],
+        })
+      const vehicleResponse = await request(app)
+        .patch(`/vehicles/${vehicleId}/documents`)
+        .send({
+          uploadBatchId,
+          documents: [
+            { documentType: 'vehicle_rc', objectKey: `admin-profile-id/admin-partners/${uploadBatchId}/vehicle_rc.pdf` },
+            { documentType: 'vehicle_insurance', objectKey: `admin-profile-id/admin-partners/${uploadBatchId}/vehicle_insurance.pdf` },
+          ],
+        })
+
+      expect(driverResponse.status).toBe(201)
+      expect(vehicleResponse.status).toBe(201)
+      expect(state.mutations.filter(({ table }) => table === 'documents')).toHaveLength(2)
+      expect(state.mutations.filter(({ table }) => table === 'documents').map(({ value }) => value)).toEqual([
+        [
+          expect.objectContaining({ owner_type: 'driver', owner_id: driverId, document_type: 'profile_photo', verification: 'pending' }),
+          expect.objectContaining({ owner_type: 'driver', owner_id: driverId, document_type: 'aadhaar_card', verification: 'pending' }),
+          expect.objectContaining({ owner_type: 'driver', owner_id: driverId, document_type: 'driving_licence', verification: 'pending' }),
+        ],
+        [
+          expect.objectContaining({ owner_type: 'vehicle', owner_id: vehicleId, document_type: 'vehicle_rc', verification: 'pending' }),
+          expect.objectContaining({ owner_type: 'vehicle', owner_id: vehicleId, document_type: 'vehicle_insurance', verification: 'pending' }),
+        ],
+      ])
+    })
+
+    it('links an unassigned vehicle and blocks reassignment during active bookings', async () => {
+      const vehicleId = '22222222-2222-4222-8222-222222222222'
+      const vendorId = '33333333-3333-4333-8333-333333333333'
+      state.results.set('vehicles', [
+        { data: { id: vehicleId, vendor_id: null }, error: null },
+        { data: { id: vehicleId, vendor_id: vendorId }, error: null },
+        { data: { id: vehicleId, vendor_id: vendorId }, error: null },
+      ])
+      state.results.set('bookings', [
+        { data: null, error: null },
+        { data: { id: 'active-booking' }, error: null },
+      ])
+
+      const linked = await request(app)
+        .patch(`/vehicles/${vehicleId}`)
+        .send({ vendorId })
+      const blocked = await request(app)
+        .patch(`/vehicles/${vehicleId}`)
+        .send({ vendorId: null })
+
+      expect(linked.status).toBe(200)
+      expect(state.mutations.filter(({ table }) => table === 'vehicles')).toEqual([
+        {
+          table: 'vehicles',
+          operation: 'update',
+          value: { vendor_id: vendorId },
+        },
+      ])
+      expect(blocked.status).toBe(409)
+      expect(blocked.body.error).toContain('active booking')
+      expect(state.mutations.filter(({ table }) => table === 'vehicles')).toHaveLength(1)
+    })
+
+    it('links an independent driver to a vendor', async () => {
+      const driverId = '66666666-6666-4666-8666-666666666666'
+      const vendorId = '33333333-3333-4333-8333-333333333333'
+      state.results.set('drivers', [
+        {
+          data: { id: driverId, vendor_id: null, auth_user_id: null },
+          error: null,
+        },
+        {
+          data: { id: driverId, vendor_id: vendorId, auth_user_id: null },
+          error: null,
+        },
+      ])
+      state.results.set('bookings', [{ data: null, error: null }])
+
+      const response = await request(app)
+        .patch(`/drivers/${driverId}`)
+        .send({ vendorId })
+
+      expect(response.status).toBe(200)
+      expect(state.mutations.filter(({ table }) => table === 'drivers')).toEqual([
+        {
+          table: 'drivers',
+          operation: 'update',
+          value: { vendor_id: vendorId },
+        },
+      ])
+    })
+
+    it('keeps a sign-in-linked driver attached to a vendor', async () => {
+      const driverId = '44444444-4444-4444-8444-444444444444'
+      state.results.set('drivers', [{
+        data: {
+          id: driverId,
+          vendor_id: '33333333-3333-4333-8333-333333333333',
+          auth_user_id: '55555555-5555-4555-8555-555555555555',
+        },
+        error: null,
+      }])
+
+      const response = await request(app)
+        .patch(`/drivers/${driverId}`)
+        .send({ vendorId: null })
+
+      expect(response.status).toBe(409)
+      expect(response.body.error).toContain('must remain assigned')
+      expect(state.mutations).toHaveLength(0)
+    })
   })
 
   it('requires a reason and a future schedule before calling the RPC', async () => {
