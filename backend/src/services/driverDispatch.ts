@@ -12,6 +12,33 @@ type OfferRow = {
   expires_at: string
 }
 
+async function createDriverNotification(input: {
+  recipientId: string
+  eventType: string
+  title: string
+  payload: Record<string, unknown>
+}) {
+  const { data, error } = await supabase
+    .from('notifications')
+    .insert({
+      recipient_id: input.recipientId,
+      event_type: input.eventType,
+      title: input.title,
+      payload: input.payload,
+    })
+    .select('id')
+    .single()
+  if (error) {
+    logger.warn('driver.notification_persist_failed', {
+      recipientId: input.recipientId,
+      eventType: input.eventType,
+      error: error.message,
+    })
+    return null
+  }
+  return data?.id ?? null
+}
+
 export async function dispatchDriverOffers(bookingId: string) {
   const { data: booking, error: bookingError } = await supabase
     .from('bookings')
@@ -121,12 +148,27 @@ export async function dispatchDriverOffers(bookingId: string) {
       reference: booking.reference,
       expiresAt: offer.expires_at,
     }
-    emitRealtimeToDriver(driver.id, 'driver.order.new', payload)
+    const notificationId = await createDriverNotification({
+      recipientId: driver.auth_user_id,
+      eventType: 'driver_order_offer',
+      title: 'New delivery request',
+      payload,
+    })
+    emitRealtimeToDriver(driver.id, 'driver.order.new', {
+      ...payload,
+      ...(notificationId ? { eventId: notificationId } : {}),
+    })
     void sendPushNotification({
       recipientId: driver.auth_user_id,
       title: 'New delivery request',
       body: `Booking ${booking.reference} is available.`,
-      data: { eventType: 'driver_order_offer', ...payload },
+      data: {
+        eventType: 'driver_order_offer',
+        ...payload,
+        ...(notificationId
+          ? { eventId: notificationId, notificationId }
+          : {}),
+      },
     }).catch((error: unknown) => {
       logger.warn('driver_offer.push_failed', {
         bookingId: booking.id,
@@ -151,12 +193,25 @@ export async function notifyAssignedDriver(
   if (!driver?.auth_user_id) return
 
   const payload = { bookingId, reference }
-  emitRealtimeToDriver(driverId, 'driver.order.assigned', payload)
+  const notificationId = await createDriverNotification({
+    recipientId: driver.auth_user_id,
+    eventType: 'driver_order_assigned',
+    title: 'A delivery was assigned to you',
+    payload,
+  })
+  emitRealtimeToDriver(driverId, 'driver.order.assigned', {
+    ...payload,
+    ...(notificationId ? { eventId: notificationId } : {}),
+  })
   void sendPushNotification({
     recipientId: driver.auth_user_id,
     title: 'A delivery was assigned to you',
     body: `Booking ${reference} is ready for pickup.`,
-    data: { eventType: 'driver_order_assigned', ...payload },
+    data: {
+      eventType: 'driver_order_assigned',
+      ...payload,
+      ...(notificationId ? { eventId: notificationId, notificationId } : {}),
+    },
   }).catch((pushError: unknown) => {
     logger.warn('driver_assignment.push_failed', {
       bookingId,

@@ -22,6 +22,7 @@ const state = vi.hoisted(() => ({
   sendPushNotification: vi.fn(),
   createInvoiceIfEligible: vi.fn(),
   dispatchDriverOffers: vi.fn(),
+  createAdminNotifications: vi.fn(),
 }))
 
 function nextResult(table: string) {
@@ -46,6 +47,7 @@ function queryBuilder(table: string) {
     'upsert',
     'order',
     'limit',
+    'range',
   ]) {
     builder[method] = () => builder
   }
@@ -128,6 +130,9 @@ vi.mock('../services/pushNotifications.js', () => ({
 vi.mock('../services/driverDispatch.js', () => ({
   dispatchDriverOffers: state.dispatchDriverOffers,
 }))
+vi.mock('../services/adminMobileNotifications.js', () => ({
+  createAdminNotifications: state.createAdminNotifications,
+}))
 vi.mock('../lib/logger.js', () => ({
   logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn() },
 }))
@@ -184,6 +189,7 @@ beforeEach(() => {
     error: null,
   })
   state.otpMatches.mockReturnValue(true)
+  state.createAdminNotifications.mockResolvedValue(1)
 })
 
 describe('driver authentication and delivery APIs', () => {
@@ -193,6 +199,44 @@ describe('driver authentication and delivery APIs', () => {
       .set('x-test-role', 'vendor')
 
     expect(response.status).toBe(403)
+  })
+
+  it('lists only the signed-in driver notification collection', async () => {
+    setResults('notifications', {
+      data: [{
+        id: 'notification-1',
+        recipient_id: 'profile-driver-1',
+        event_type: 'driver_order_offer',
+        title: 'New delivery request',
+        payload: { bookingId },
+        read_at: null,
+        created_at: '2027-01-01T00:00:00.000Z',
+      }],
+      error: null,
+    })
+
+    const response = await request(buildApp())
+      .get('/api/driver/notifications?page=1&pageSize=20')
+
+    expect(response.status).toBe(200)
+    expect(response.body).toMatchObject({
+      rows: [{ id: 'notification-1', event_type: 'driver_order_offer' }],
+      page: 1,
+      pageSize: 20,
+    })
+  })
+
+  it('marks only a notification owned by the signed-in driver as read', async () => {
+    setResults('notifications', {
+      data: { id: 'notification-1', read_at: '2027-01-01T00:00:00.000Z' },
+      error: null,
+    })
+
+    const response = await request(buildApp())
+      .patch('/api/driver/notifications/notification-1/read')
+
+    expect(response.status).toBe(200)
+    expect(response.body.id).toBe('notification-1')
   })
 
   it('requires a linked, approved vendor driver to register', async () => {

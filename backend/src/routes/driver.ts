@@ -20,8 +20,12 @@ import {
 } from '../services/realtime.js'
 import { notifyCustomer } from '../services/customerNotifications.js'
 import { dispatchDriverOffers } from '../services/driverDispatch.js'
+import { createAdminNotifications } from '../services/adminMobileNotifications.js'
+import { listWindow, sendList, type ListWindow } from '../lib/listParams.js'
 
 const router = Router()
+const exactNotificationCount = (range: ListWindow) =>
+  range.mode === 'paged' ? { count: 'exact' as const } : undefined
 const maxDeliveryOtpAttempts = 5
 const legacyRouterAuth = (
   request: Parameters<typeof requireAuth>[0],
@@ -723,6 +727,26 @@ router.post('/orders/:id/issues', async (request, response) => {
   }
   emitRealtimeToVendor(driver.vendor_id, 'driver.access_issue.created', payload)
   emitRealtimeToAdmins('driver.access_issue.created', payload)
+  void createAdminNotifications({
+    eventType: 'driver.access_issue.created',
+    title: 'Driver reported an access issue',
+    payload,
+    push: {
+      body: 'A driver needs help with an active delivery.',
+      data: {
+        bookingId: booking.id,
+        reference: booking.reference,
+        issueId: issue.id,
+      },
+    },
+  }).catch((notificationError: unknown) => {
+    logger.warn('driver.access_issue.admin_notification_failed', {
+      bookingId: booking.id,
+      error: notificationError instanceof Error
+        ? notificationError.message
+        : 'Unknown error',
+    })
+  })
   response.status(201).json({ issue })
 })
 
@@ -851,6 +875,31 @@ router.post('/location', async (request, response) => {
     }
   }
   response.status(201).json({ updated: true })
+})
+
+router.get('/notifications', async (request, response) => {
+  const range = listWindow(request.query)
+  const { data, error, count } = await supabase
+    .from('notifications')
+    .select('*', exactNotificationCount(range))
+    .eq('recipient_id', request.authUser!.id)
+    .order('created_at', { ascending: false })
+    .range(range.from, range.to)
+  if (error) return databaseFailure(response, 'driver.notifications_failed', error, 500)
+  sendList(response, range, data ?? [], count)
+})
+
+router.patch('/notifications/:id/read', async (request, response) => {
+  const { data, error } = await supabase
+    .from('notifications')
+    .update({ read_at: new Date().toISOString() })
+    .eq('id', request.params.id)
+    .eq('recipient_id', request.authUser!.id)
+    .select()
+    .maybeSingle()
+  if (error) return databaseFailure(response, 'driver.notification_read_failed', error, 400)
+  if (!data) return response.status(404).json({ error: 'Notification not found.' })
+  response.json(data)
 })
 
 export default router

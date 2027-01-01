@@ -16,7 +16,11 @@ export async function notifyCustomer(input: NotificationInput) {
     recipientId: input.customerId,
     title: input.title,
     body: input.detail,
-    data: { eventType: input.eventType, ...(input.bookingId ? { bookingId: input.bookingId } : {}) },
+    data: {
+      eventType: input.eventType,
+      eventId: data.id,
+      ...(input.bookingId ? { bookingId: input.bookingId } : {}),
+    },
   }).catch((error) => logger.warn('notification.push_failed', {
     recipientId: input.customerId,
     error: error instanceof Error ? error.message : 'Unknown error',

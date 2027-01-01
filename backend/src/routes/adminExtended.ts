@@ -218,7 +218,8 @@ async function activeFleetBooking(assetColumn: 'driver_id' | 'vehicle_id', asset
 }
 const legacyRouterAuth = (request: express.Request, response: express.Response, next: express.NextFunction) => config.featureFlags.AUTH_MOUNT_ONCE ? next() : requireAuth(request, response, next)
 const router = Router(); router.use(legacyRouterAuth, (request, response, next) => { const role = request.profile?.role; if (role === 'admin') return next(); if (role === 'dispatcher' && (/^\/alerts(?:\/[^/]+)?$/.test(request.path) || /^\/orders\/[^/]+(?:\/(assignment|status|cancel|reschedule|driver-contact|notify-customer|eligible-vehicles))?$/.test(request.path))) return next(); return response.status(403).json({ error: 'Insufficient permissions' }) }); router.use(['/system/health', '/storage/cleanup', '/services', '/services/:id/pricing', '/payments', '/payouts', '/dispatch-settings'], requireRole('admin'))
-router.use(['/dashboard-summary', '/availability-by-area', '/notifications'], requireAdminScope('dashboard'))
+router.use(['/dashboard-summary', '/availability-by-area'], requireAdminScope('dashboard'))
+router.use('/notifications', requireRole('admin'))
 router.use(['/vendors', '/vehicles', '/drivers', '/orders', '/alerts'], requireAdminScope('operations'))
 router.use(['/payments', '/payouts'], requireAdminScope('finance'))
 router.use(['/system/health', '/storage/cleanup', '/services', '/dispatch-settings', '/notification-settings', '/feature-flags', '/admin-accounts', '/subscriptions', '/contracts', '/enquiries', '/complaints', '/audit-logs'], requireAdminScope('super_admin'))
@@ -306,7 +307,7 @@ router.get('/availability-by-area', requireRole('admin'), async (_request, respo
   if (error) return databaseFailure(response, 'adminExtended.area_availability_failed', error, 500)
   response.json(groupAvailabilityByArea((data ?? []) as VendorAvailabilityRecord[]))
 })
-router.get('/notifications', async (_request, response) => { const { data: admins, error: adminError } = await supabase.from('profiles').select('id').eq('role', 'admin'); if (adminError) return databaseFailure(response, 'adminExtended.database_error', adminError, 500); const ids = (admins ?? []).map((admin) => admin.id); if (!ids.length) return response.json([]); const { data, error } = await supabase.from('notifications').select('*').in('recipient_id', ids).order('created_at', { ascending: false }).limit(100); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 500); response.json(data ?? []) })
+router.get('/notifications', async (request, response) => { const { data, error } = await supabase.from('notifications').select('*').eq('recipient_id', request.authUser!.id).order('created_at', { ascending: false }).limit(100); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 500); response.json(data ?? []) })
 router.patch('/notifications/:id/read', async (request, response) => { const { data, error } = await supabase.from('notifications').update({ read_at: new Date().toISOString() }).eq('id', request.params.id).eq('recipient_id', request.authUser!.id).select().single(); if (error) return databaseFailure(response, 'adminExtended.database_error', error, 400); if (!data) return response.status(404).json({ error: 'Notification not found.' }); response.json(data) })
 router.post('/storage/cleanup', async (_request, response) => { response.json(await runStorageCleanupSweep()) })
 router.get('/dispatch-settings', async (_request, response) => {

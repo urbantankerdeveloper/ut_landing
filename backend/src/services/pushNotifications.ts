@@ -1,6 +1,7 @@
 import { config } from '../config.js'
 import { supabase } from '../supabase.js'
 import { logger } from '../lib/logger.js'
+import { randomUUID } from 'node:crypto'
 
 export async function sendPushNotification(input: {
   recipientId: string
@@ -30,7 +31,10 @@ export async function sendPushNotification(input: {
       include_subscription_ids: devices.map((device) => device.token),
       headings: { en: input.title },
       contents: { en: input.body ?? input.title },
-      data: input.data ?? {},
+      data: {
+        ...(input.data ?? {}),
+        eventId: input.data?.eventId ?? randomUUID(),
+      },
     }),
     signal: AbortSignal.timeout(config.EXTERNAL_FETCH_TIMEOUT_MS ?? 8000),
   })

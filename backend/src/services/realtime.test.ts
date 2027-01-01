@@ -33,7 +33,10 @@ describe('booking realtime updates', () => {
     emitRealtime('booking.updated', payload, 'customer-1')
 
     expect(socket.to).toHaveBeenCalledWith(['booking:booking-1', 'admins', 'customer:customer-1'])
-    expect(socket.emit).toHaveBeenCalledWith('booking.updated', payload)
+    expect(socket.emit).toHaveBeenCalledWith('booking.updated', {
+      ...payload,
+      eventId: expect.any(String),
+    })
   })
 
   it('keeps customer rooms out of untargeted booking updates', () => {
@@ -50,6 +53,20 @@ describe('booking realtime updates', () => {
     emitBookingLifecycleEvent('booking.vendor_accepted', payload, 'customer-1')
 
     expect(socket.to).toHaveBeenCalledWith(['booking:booking-1', 'admins', 'customer:customer-1'])
-    expect(socket.emit).toHaveBeenCalledWith('booking.vendor_accepted', payload)
+    expect(socket.emit).toHaveBeenCalledWith('booking.vendor_accepted', {
+      ...payload,
+      eventId: expect.any(String),
+    })
+  })
+
+  it('reuses a persisted notification ID as its realtime event ID', () => {
+    const payload = { id: 'notification-1', event_type: 'booking.updated' }
+
+    emitRealtime('notification.created', payload)
+
+    expect(socket.emit).toHaveBeenCalledWith('notification.created', {
+      ...payload,
+      eventId: 'notification-1',
+    })
   })
 })
