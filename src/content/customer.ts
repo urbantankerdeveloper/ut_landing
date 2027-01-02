@@ -393,6 +393,14 @@ export const customerContent = {
     eyebrow: 'MY BOOKINGS',
     title: 'Every request, in one clear record.',
     bookNow: 'Book now',
+    tabs: {
+      active: 'Active',
+      completed: 'Completed',
+      cancelled: 'Cancelled',
+    },
+    noActiveBookings: 'No active bookings.',
+    noCompletedBookings: 'No completed bookings yet.',
+    noCancelledBookings: 'No cancelled bookings.',
     filterLabel: 'Filter',
     filterOptions: [
       { value: 'all', label: 'All statuses' },

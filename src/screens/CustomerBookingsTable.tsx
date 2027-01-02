@@ -18,6 +18,7 @@ type Props = { onNavigate: (screen: 'booking' | 'bookings' | 'offers' | 'home') 
 const payOnlineStatuses = ['pending_vendor', 'vendor_assigned', 'accepted']
 const customerCancellableStatuses = ['pending_vendor', 'vendor_assigned']
 const orderProgressStatuses = ['pending_vendor', 'vendor_assigned', 'accepted', 'en_route', 'arrived', 'delivered']
+const completedBookingStatuses = ['delivered', 'completed']
 type PayState = { kind: 'idle' } | { kind: 'working' } | { kind: 'paid' } | { kind: 'verify'; pending: CheckoutSuccess } | { kind: 'error'; message: string }
 const demoRows: CustomerBooking[] = customerDemoDataEnabled ? [
   { id: 'UT-2408', service: c.bookingsTable.demo.waterTanker, services: [{ serviceId: 'water_tanker', capacity: c.bookingsTable.demo.tankerCapacity, details: c.bookingsTable.demo.potableWater, deliveryDate: '2026-10-20' }], location: c.bookingsTable.demo.ecr, status: c.bookingsTable.demo.inProgress, amount: 1850, scheduledAt: '2026-10-20' },
@@ -56,12 +57,26 @@ export function CustomerBookingsTable({ onNavigate }: Props) {
   const cancellation = useCustomerCancel()
   const deliveryOtp = useCustomerDeliveryOtp()
   const queryClient = useQueryClient()
+  const [bookingTab, setBookingTab] = useState<'active' | 'completed' | 'cancelled'>('active')
   const [filter, setFilter] = useState('all')
   const [sort, setSort] = useState<'recent' | 'status' | 'amount'>('recent')
   const [page, setPage] = useState(1)
   const [selectedBookingId, setSelectedBookingId] = useState<string | null>(null)
   const rows = useMemo(() => customerDemoDataEnabled ? demoRows : query.data ?? [], [query.data])
-  const filteredRows = useMemo(() => rows.filter((booking) => filter === 'all' || booking.status.toLowerCase() === filter), [filter, rows])
+  const activeBookingCount = rows.filter((booking) => (
+    booking.status.toLowerCase() !== 'cancelled' &&
+    !completedBookingStatuses.includes(booking.status.toLowerCase())
+  )).length
+  const completedBookingCount = rows.filter((booking) => completedBookingStatuses.includes(booking.status.toLowerCase())).length
+  const cancelledBookingCount = rows.filter((booking) => booking.status.toLowerCase() === 'cancelled').length
+  const tabRows = useMemo(() => rows.filter((booking) => (
+    bookingTab === 'cancelled'
+      ? booking.status.toLowerCase() === 'cancelled'
+      : bookingTab === 'completed'
+        ? completedBookingStatuses.includes(booking.status.toLowerCase())
+        : booking.status.toLowerCase() !== 'cancelled' && !completedBookingStatuses.includes(booking.status.toLowerCase())
+  )), [bookingTab, rows])
+  const filteredRows = useMemo(() => tabRows.filter((booking) => filter === 'all' || booking.status.toLowerCase() === filter), [filter, tabRows])
   const sortedRows = useMemo(() => [...filteredRows].sort((first, second) => sort === 'status' ? first.status.localeCompare(second.status) : sort === 'amount' ? second.amount - first.amount : second.id.localeCompare(first.id)), [filteredRows, sort])
   const pageSize = 5
   const pageCount = Math.max(1, Math.ceil(sortedRows.length / pageSize))
@@ -258,7 +273,43 @@ export function CustomerBookingsTable({ onNavigate }: Props) {
           <label>{c.bookingsTable.sortLabel}<select value={sort} onChange={(event) => setSort(event.target.value as typeof sort)}>{c.bookingsTable.sortOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
         </div>
       </div>
-      <div className="customer-booking-table-wrap">
+      <div className="booking-status-tabs" role="tablist" aria-label="Booking status">
+        <button
+          id="active-bookings-tab"
+          type="button"
+          role="tab"
+          aria-selected={bookingTab === 'active'}
+          className={bookingTab === 'active' ? 'is-active' : ''}
+          onClick={() => { setBookingTab('active'); setFilter('all'); setPage(1) }}
+        >
+          {c.bookingsTable.tabs.active} <span>{activeBookingCount}</span>
+        </button>
+        <button
+          id="completed-bookings-tab"
+          type="button"
+          role="tab"
+          aria-selected={bookingTab === 'completed'}
+          className={bookingTab === 'completed' ? 'is-active' : ''}
+          onClick={() => { setBookingTab('completed'); setFilter('all'); setPage(1) }}
+        >
+          {c.bookingsTable.tabs.completed} <span>{completedBookingCount}</span>
+        </button>
+        <button
+          id="cancelled-bookings-tab"
+          type="button"
+          role="tab"
+          aria-selected={bookingTab === 'cancelled'}
+          className={bookingTab === 'cancelled' ? 'is-active' : ''}
+          onClick={() => { setBookingTab('cancelled'); setFilter('all'); setPage(1) }}
+        >
+          {c.bookingsTable.tabs.cancelled} <span>{cancelledBookingCount}</span>
+        </button>
+      </div>
+      <div
+        className="customer-booking-table-wrap"
+        role="tabpanel"
+        aria-labelledby={`${bookingTab}-bookings-tab`}
+      >
         <table className="customer-booking-table">
           <thead><tr><th scope="col">{c.bookingsTable.headers.booking}</th><th scope="col">{c.bookingsTable.headers.service}</th><th scope="col">{c.bookingsTable.headers.location}</th><th scope="col">{c.bookingsTable.headers.status}</th><th scope="col">{c.bookingsTable.headers.amount}</th></tr></thead>
           <tbody>{visibleRows.map((booking) => <tr key={booking.id}>
@@ -269,7 +320,7 @@ export function CustomerBookingsTable({ onNavigate }: Props) {
             <td>{c.common.rupee(booking.amount.toLocaleString('en-IN'))}</td>
           </tr>)}</tbody>
         </table>
-        {!sortedRows.length && <div className="admin-empty-state"><p>{c.bookingsTable.noMatches}</p></div>}
+        {!sortedRows.length && <div className="admin-empty-state"><p>{filter !== 'all' ? c.bookingsTable.noMatches : bookingTab === 'cancelled' ? c.bookingsTable.noCancelledBookings : bookingTab === 'completed' ? c.bookingsTable.noCompletedBookings : c.bookingsTable.noActiveBookings}</p></div>}
       </div>
       <div className="booking-table-pagination">
         <span>{sortedRows.length ? c.bookingsTable.showing((currentPage - 1) * pageSize + 1, Math.min(currentPage * pageSize, sortedRows.length), sortedRows.length) : c.bookingsTable.noBookings}</span>
