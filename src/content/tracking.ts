@@ -46,7 +46,6 @@ export const trackingContent = {
     eventFallbackNote: 'Booking status updated.',
   },
   map: {
-    attribution: '© OpenStreetMap contributors',
     legend: 'Fleet last known location',
   },
   orderLookup: {

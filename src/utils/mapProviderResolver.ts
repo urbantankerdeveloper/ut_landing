@@ -23,7 +23,7 @@ export class MapProviderResolver {
   markUnavailable(reason?: unknown) {
     if (this.unavailable) return
     this.unavailable = true
-    if (reason) console.warn('Google Maps unavailable; falling back to OpenStreetMap.', reason instanceof Error ? reason.message : reason)
+    if (reason) console.warn('Google Maps unavailable.', reason instanceof Error ? reason.message : reason)
     this.listeners.forEach((listener) => listener())
   }
 }

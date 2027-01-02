@@ -1,8 +1,5 @@
 // Location picker and live map text. Kept separate from the booking and tracking modules because these components are shared.
 export const locationContent = {
-  picker: {
-    attribution: '© OpenStreetMap contributors',
-  },
   modal: {
     title: 'Select delivery location',
     hint: 'Click on the map to choose the delivery point, or use your browser location.',
@@ -13,7 +10,6 @@ export const locationContent = {
     useLocation: 'Use this location',
   },
   map: {
-    attribution: '© OpenStreetMap contributors',
     waiting: 'Waiting for the fleet to start sharing its live location.',
     fleet: 'Fleet',
     deliveryPoint: 'Delivery point',

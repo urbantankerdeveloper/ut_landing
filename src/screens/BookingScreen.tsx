@@ -19,7 +19,8 @@ import { customerDemoDataEnabled } from '../constants/demo'
 import { isMultiServiceOrdersEnabled } from '../constants/multiServiceOrders'
 import { useNavigationStore } from '../stores/navigationStore'
 import { trackEvent } from '../services/analytics'
-import type { LatLngLiteral } from 'leaflet'
+import type { MapPoint } from '../utils/mapCoordinates'
+
 import { isChennaiDeliveryAddress, lookupDeliveryPoint } from '../services/geocoding'
 import { BOOKING_DRAFT_KEY, REPEAT_BOOKING_KEY } from '../constants/bookingDraft'
 import { BookingServiceItem, type BookingServiceDraft, type BookingServiceEntry, type BookingServiceField, type BookingServiceFieldErrors } from '../components/booking/BookingServiceItem'
@@ -422,7 +423,7 @@ export default function BookingScreen() {
   const selectedSavedAddressExists = isRegisteredCustomer && Boolean(
     savedAddressId && addressesQuery.data?.some((address) => address.id === savedAddressId),
   )
-  const [sharedCoordinates, setSharedCoordinates] = useState<LatLngLiteral | null>(draft.coordinates ? { lat: draft.coordinates.latitude, lng: draft.coordinates.longitude } : null)
+  const [sharedCoordinates, setSharedCoordinates] = useState<MapPoint | null>(draft.coordinates ? { lat: draft.coordinates.latitude, lng: draft.coordinates.longitude } : null)
   const [reviewConsent, setReviewConsent] = useState(false)
   const [serviceFieldErrors, setServiceFieldErrors] = useState<Record<string, ServiceFieldErrors>>({})
   const [locationModalOpen, setLocationModalOpen] = useState(false)
@@ -665,7 +666,7 @@ export default function BookingScreen() {
     setServiceFieldErrors((current) => { const next = { ...current }; if (next[service]) { delete next[service].location; if (!Object.keys(next[service]).length) delete next[service] }; return next })
     return true
   }
-  function updateMapLocation(_service: string, point: LatLngLiteral, address?: string) {
+  function updateMapLocation(_service: string, point: MapPoint, address?: string) {
     if (address) updateSharedLocation(address.includes('Chennai') ? address : `${address}, Chennai`)
     setSharedCoordinates(point)
     setServiceDetails((current) => ({ ...current, ...Object.fromEntries(serviceEntries.map((entry) => [entry.id, { ...emptyServiceDraft(), ...current[entry.id], latitude: point.lat, longitude: point.lng }])) }))
@@ -673,7 +674,7 @@ export default function BookingScreen() {
     setLocationToasts((current) => ({ ...current, shared: '' }))
     setLocationStatus((current) => ({ ...current, shared: c.location.areaSelected }))
   }
-  async function updateDetectedLocation(service: string, point: LatLngLiteral) {
+  async function updateDetectedLocation(service: string, point: MapPoint) {
     setLocationStatus((current) => ({ ...current, [service]: c.location.findingNearbyArea }))
     try {
       const result = await lookupDeliveryPoint(

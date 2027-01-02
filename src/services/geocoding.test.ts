@@ -49,14 +49,8 @@ describe('lookupDeliveryPoint with Google geocoding', () => {
     })
   })
 
-  it('falls back to OpenStreetMap when Google denies the geocoding request', async () => {
-    vi.stubGlobal('window', { setTimeout, clearTimeout })
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        address: { city: 'Chennai', state: 'Tamil Nadu' },
-      }),
-    })
+  it('does not fall back to another provider when Google denies the request', async () => {
+    const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
     vi.stubGlobal('google', {
       maps: {
@@ -67,16 +61,27 @@ describe('lookupDeliveryPoint with Google geocoding', () => {
       },
     })
 
-    const lookup = lookupDeliveryPoint({ lat: 13.12345, lng: 80.12345 }, true)
-    await new Promise((resolve) => setTimeout(resolve, 600))
+    await expect(lookupDeliveryPoint({ lat: 13.12345, lng: 80.12345 }, true))
+      .rejects.toThrow('Google address lookup failed: REQUEST_DENIED')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
 
-    await expect(lookup).resolves.toEqual({
-      address: 'Chennai, Tamil Nadu',
-      isInChennai: true,
+  it('returns coordinates without making a geocoding request when address lookup is disabled', async () => {
+    const geocode = vi.fn()
+    vi.stubGlobal('google', {
+      maps: {
+        Geocoder: class {
+          geocode = geocode
+        },
+        GeocoderStatus: { OK: 'OK' },
+      },
     })
-    expect(fetchMock).toHaveBeenCalledWith(
-      expect.stringContaining('nominatim.openstreetmap.org/reverse'),
-      expect.objectContaining({ headers: { Accept: 'application/json' } }),
-    )
+
+    await expect(lookupDeliveryPoint({ lat: 13.12345, lng: 80.12345 }, false))
+      .resolves.toEqual({
+        address: 'Selected delivery area (13.12345, 80.12345)',
+        isInChennai: true,
+      })
+    expect(geocode).not.toHaveBeenCalled()
   })
 })

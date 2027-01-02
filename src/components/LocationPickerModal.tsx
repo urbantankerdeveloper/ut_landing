@@ -1,21 +1,21 @@
 import { useRef, useState } from 'react'
-import type { LatLngLiteral } from 'leaflet'
 import { MapPin } from 'lucide-react'
 import { LocationPicker } from './LocationPicker'
 import { Modal } from './Modal'
 import { isChennaiDeliveryPoint, lookupDeliveryPoint } from '../services/geocoding'
 import { locationContent } from '../content/location'
+import type { MapPoint } from '../utils/mapCoordinates'
 
-type Props = { value: LatLngLiteral | null; addressGeocodingEnabled: boolean; onChange: (value: LatLngLiteral, address: string) => void; onClose: () => void }
+type Props = { value: MapPoint | null; addressGeocodingEnabled: boolean; onChange: (value: MapPoint, address: string) => void; onClose: () => void }
 
 export function LocationPickerModal({ value, addressGeocodingEnabled, onChange, onClose }: Props) {
-  const [candidatePoint, setCandidatePoint] = useState<LatLngLiteral | null>(value)
+  const [candidatePoint, setCandidatePoint] = useState<MapPoint | null>(value)
   const [selectedAddress, setSelectedAddress] = useState<string | null>(null)
   const [candidateIsInChennai, setCandidateIsInChennai] = useState<boolean | null>(null)
   const [isResolving, setIsResolving] = useState(false)
   const [lookupError, setLookupError] = useState<string | null>(null)
   const latestRequest = useRef(0)
-  async function selectLocation(point: LatLngLiteral) {
+  async function selectLocation(point: MapPoint) {
     const requestId = ++latestRequest.current
     setIsResolving(true)
     setLookupError(null)

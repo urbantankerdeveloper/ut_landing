@@ -84,7 +84,7 @@ The frontend is served by Hostinger from `public_html`, and the backend API is a
 
 - Build with `npm ci` then `npm run build` (also available as `npm run build:hostinger`). Upload the contents of `dist/` to `public_html`, including the generated `.htaccess`.
 - `.htaccess` (from `public/`) provides the single-page-app fallback for paths such as `/track/<booking-uuid>` (sign-in required), security headers, and the Content-Security-Policy. Its `connect-src` API and WebSocket origins are generated from `VITE_API_BASE_URL`.
-- Set `VITE_OSM_TILE_URL` to the selected production tile provider before building. Add that provider's tile host to the `img-src` allowlist in `public/.htaccess`; the public OSM tile server is only a development fallback.
+- Set `VITE_GOOGLE_MAPS_API_KEY` in the deployment environment before building. Maps show a visible configuration or load error if Google Maps is unavailable; there is no alternate map provider.
 - `.env.production` sets `VITE_API_BASE_URL=https://api.urbantanker.in`. The web app derives both its `/api` HTTP base and Socket.IO origin from this value. Rebuild after changing it.
 - To roll the web app back to Render, set `VITE_API_BASE_URL=https://urban-tanker-backend.onrender.com` and rebuild.
 - The `public_html/` folder in the repository is the legacy design reference site. It is not part of the React build and is kept for later verification.
@@ -128,12 +128,12 @@ must be run only after confirming the target database and backup.
 
 ## Maps
 
-Google Maps is the primary web map when `VITE_GOOGLE_MAPS_API_KEY` is
-configured. Leaflet/OpenStreetMap is used if the key is missing or Google Maps
-fails to load. Set the key as a GitHub Actions secret for manual deploys or in
-ignored `.env.local` for local work. Restrict this public client key to
-approved HTTP referrers and the Maps JavaScript API. The Flutter app also uses
-Google Maps first with OpenStreetMap fallback; its native key setup is
+Google Maps is used for all web maps, tracking, and address lookups. If the
+Maps JavaScript API cannot load, the app displays an error rather than
+switching providers. Set `VITE_GOOGLE_MAPS_API_KEY` as a GitHub Actions secret
+for manual deploys or in ignored `.env.local` for local work. Restrict this
+public client key to approved HTTP referrers and the Maps JavaScript API. The
+Flutter app also uses Google Maps exclusively; its native key setup is
 documented in `../urban_tanker_app/README.md`.
 
 ## Customer email confirmation

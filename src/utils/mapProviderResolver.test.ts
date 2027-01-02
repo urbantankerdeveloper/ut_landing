@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { MapProviderResolver } from './mapProviderResolver'
 
 describe('MapProviderResolver', () => {
-  it('uses OpenStreetMap when no Google Maps key is configured', () => {
+  it('does not enable a map when no Google Maps key is configured', () => {
     expect(new MapProviderResolver(' ').useGoogleMaps).toBe(false)
   })
 

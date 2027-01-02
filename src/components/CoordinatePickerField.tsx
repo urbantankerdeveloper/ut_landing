@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import type { LatLngLiteral } from 'leaflet'
 import { MapPin, MapPinned, Navigation } from 'lucide-react'
 import { LocationPicker } from './LocationPicker'
 import { Modal } from './Modal'
+import type { MapPoint } from '../utils/mapCoordinates'
 
 type Props = {
   initialLatitude?: number | null
@@ -13,13 +13,13 @@ type Props = {
 export function CoordinatePickerField({ initialLatitude, initialLongitude, onNotice }: Props) {
   const fieldsetRef = useRef<HTMLFieldSetElement>(null)
   const mountedRef = useRef(false)
-  const [location, setLocation] = useState<LatLngLiteral | null>(() =>
+  const [location, setLocation] = useState<MapPoint | null>(() =>
     typeof initialLatitude === 'number' && typeof initialLongitude === 'number'
       ? { lat: initialLatitude, lng: initialLongitude }
       : null,
   )
   const [mapOpen, setMapOpen] = useState(false)
-  const [mapLocation, setMapLocation] = useState<LatLngLiteral | null>(location)
+  const [mapLocation, setMapLocation] = useState<MapPoint | null>(location)
   const [locating, setLocating] = useState(false)
 
   useEffect(() => {
@@ -41,7 +41,7 @@ export function CoordinatePickerField({ initialLatitude, initialLongitude, onNot
     }
   }, [initialLatitude, initialLongitude])
 
-  function requestCurrentLocation(select: (point: LatLngLiteral) => void) {
+  function requestCurrentLocation(select: (point: MapPoint) => void) {
     if (!navigator.geolocation) {
       onNotice('Location is not supported by this browser.')
       return

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { loadGoogleMapsApi } from '../utils/googleMapsApi'
 import { calculateBearing, type MapPoint } from '../utils/mapCoordinates'
 import { mapProviderResolver } from '../utils/mapProviderResolver'
@@ -12,7 +12,6 @@ type Props = {
   lastUpdated?: string | null
   onMapClick?: (point: MapPoint) => void
   className?: string
-  provider?: 'osm' | 'google'
   centerOnCurrentLocation?: boolean
   resolver?: MapProviderResolver
 }
@@ -22,27 +21,23 @@ type MapViewProps = {
   destination: MapPoint | null
   trail: MapPoint[]
   onMapClick?: (point: MapPoint) => void
+  centerOnCurrentLocation: boolean
 }
 
 const defaultCenter: MapPoint = { lat: 13.0827, lng: 80.2707 }
 const emptyTrail: MapPoint[] = []
-const OsmMapView = lazy(() => import('./OsmMapView'))
 
-export function AppMap({ vehicle, destination = null, trail = emptyTrail, lastUpdated = null, onMapClick, className = '', provider = 'osm', centerOnCurrentLocation = false, resolver = mapProviderResolver }: Props) {
+export function AppMap({ vehicle, destination = null, trail = emptyTrail, lastUpdated = null, onMapClick, className = '', centerOnCurrentLocation = false, resolver = mapProviderResolver }: Props) {
   const googleAvailable = useSyncExternalStore(resolver.subscribe, resolver.getSnapshot, () => false)
-  const useGoogleMaps = provider === 'google' && googleAvailable
 
   return <div className={`live-fleet-map ${className}`.trim()}>
-    {useGoogleMaps
-      ? <GoogleMapView vehicle={vehicle} destination={destination} trail={trail} onMapClick={onMapClick} resolver={resolver} />
-      : <Suspense fallback={<div className="booking-map-loading" role="status">Loading map…</div>}>
-          <OsmMapView vehicle={vehicle} destination={destination} trail={trail} onMapClick={onMapClick} centerOnCurrentLocation={centerOnCurrentLocation} />
-        </Suspense>}
-    {provider === 'google' && useGoogleMaps && <button
-      className="map-provider-switch"
-      type="button"
-      onClick={() => resolver.markUnavailable(new Error('OpenStreetMap selected by the user'))}
-    >Map not loading?</button>}
+    {googleAvailable
+      ? <GoogleMapView vehicle={vehicle} destination={destination} trail={trail} onMapClick={onMapClick} centerOnCurrentLocation={centerOnCurrentLocation} resolver={resolver} />
+      : <div className="map-provider-error" role="alert">
+          {resolver.apiKey
+            ? 'Google Maps could not be loaded. Check the API key, billing, and network connection.'
+            : 'Google Maps is not configured. Set VITE_GOOGLE_MAPS_API_KEY to load maps.'}
+        </div>}
     {lastUpdated && <LastUpdatedLabel timestamp={lastUpdated} />}
   </div>
 }
@@ -57,7 +52,7 @@ function LastUpdatedLabel({ timestamp }: { timestamp: string }) {
   return label ? <time className="live-map-updated" dateTime={timestamp}>{label}</time> : null
 }
 
-function GoogleMapView({ vehicle, destination, trail, onMapClick, resolver }: MapViewProps & { resolver: MapProviderResolver }) {
+function GoogleMapView({ vehicle, destination, trail, onMapClick, centerOnCurrentLocation, resolver }: MapViewProps & { resolver: MapProviderResolver }) {
   const vehicleLatitude = vehicle?.lat
   const vehicleLongitude = vehicle?.lng
   const destinationLatitude = destination?.lat
@@ -91,6 +86,30 @@ function GoogleMapView({ vehicle, destination, trail, onMapClick, resolver }: Ma
   useEffect(() => {
     onMapClickRef.current = onMapClick
   }, [onMapClick])
+
+  useEffect(() => {
+    if (
+      !map ||
+      !centerOnCurrentLocation ||
+      vehiclePoint ||
+      destinationPoint ||
+      hasPannedRef.current ||
+      typeof navigator === 'undefined' ||
+      !navigator.geolocation
+    ) return
+
+    let active = true
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => {
+        if (!active || hasPannedRef.current) return
+        map.setCenter({ lat: coords.latitude, lng: coords.longitude })
+        map.setZoom(15)
+      },
+      () => undefined,
+      { enableHighAccuracy: true, timeout: 10_000, maximumAge: 15_000 },
+    )
+    return () => { active = false }
+  }, [map, centerOnCurrentLocation, vehiclePoint, destinationPoint])
 
   useEffect(() => {
     let disposed = false

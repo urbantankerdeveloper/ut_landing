@@ -114,7 +114,7 @@ export async function notifyCustomerOfAssignment(booking: AssignedBooking) {
   const vehicle = vehicleResult.data?.registration_number ?? 'Assigned tanker'
   const driver = driverResult.data?.name ?? 'Assigned driver'
   const customerMapUrl = booking.latitude !== null && booking.longitude !== null && booking.latitude !== undefined && booking.longitude !== undefined
-    ? `https://www.openstreetmap.org/?mlat=${booking.latitude}&mlon=${booking.longitude}#map=16/${booking.latitude}/${booking.longitude}`
+    ? `https://www.google.com/maps/search/?api=1&query=${booking.latitude},${booking.longitude}`
     : null
   const detail = `Fleet assigned: ${vehicle}. Driver: ${driver}. Open your booking to follow live tracking.`
   // The tracking link is sent by email and WhatsApp only. It is not stored in notifications or push payloads.

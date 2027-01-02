@@ -37,11 +37,6 @@ async function mockBookingApi(page: Page, verifiedPhone = false, codEnabled = tr
     invoice_generation_enabled: false,
     wallet_enabled: false,
   }))
-  await page.route('https://nominatim.openstreetmap.org/reverse*', route => route.fulfill({
-    status: 200,
-    contentType: 'application/json',
-    body: JSON.stringify({ display_name: 'T Nagar, Chennai, India', address: { suburb: 'T Nagar', city: 'Chennai', state: 'Tamil Nadu' } }),
-  }))
   await page.route('**/api/auth/guest/request-otp', fulfill({ challengeId: '00000000-0000-4000-8000-000000000001', expiresInSeconds: 600 }, 202))
   await page.route('**/api/auth/guest/verify-otp', fulfill({ accessToken: 'mock-access-token', user: { username: 'guest_9876543210', name: 'Test Guest', role: 'customer' } }))
   await page.route('**/api/auth/guest/verify-phone', fulfill({ verified: true }))
