@@ -76,6 +76,7 @@ type BookingDraft = {
   guestChallengeId?: string | null
   bookingId: string | null
   paymentBookingId?: string | null
+  checkoutId?: string | null
   quotedTotal: number | null
 }
 type CompletedBooking = {
@@ -443,6 +444,7 @@ export default function BookingScreen() {
   const bookingSubmitInProgress = useRef(false)
   const [bookingId, setBookingId] = useState<string | null>(draft.bookingId ?? null)
   const [paymentBookingId, setPaymentBookingId] = useState<string | null>(draft.paymentBookingId ?? draft.bookingId ?? null)
+  const [checkoutId, setCheckoutId] = useState<string | null>(draft.checkoutId ?? null)
   const [bookingReference, setBookingReference] = useState<string | null>(null)
   const [quotedTotal, setQuotedTotal] = useState<number | null>(draft.quotedTotal ?? null)
   const [successBooking, setSuccessBooking] = useState<CompletedBooking | null>(null)
@@ -520,11 +522,11 @@ export default function BookingScreen() {
       return
     }
     const timer = window.setTimeout(() => {
-      const bookingDraft: BookingDraft = { idempotencyKey, selectedServices, serviceEntries, serviceItemsInitialized: hasInitializedServiceEntries, serviceDetails, capacity, step, details: { notes: getValues('notes') ?? '' }, locationAddress: sharedLocation, coordinates: sharedCoordinates ? { latitude: sharedCoordinates.lat, longitude: sharedCoordinates.lng } : null, region, addressLabel, addressCity, addressPincode, saveAddress: saveAddressForFuture, savedAddressId, sharedDate, preferredTime, phone, paymentMethod, couponCode, couponDiscount, guestName, notificationEmail, phoneChallenges, bookingId, paymentBookingId, quotedTotal }
+      const bookingDraft: BookingDraft = { idempotencyKey, selectedServices, serviceEntries, serviceItemsInitialized: hasInitializedServiceEntries, serviceDetails, capacity, step, details: { notes: getValues('notes') ?? '' }, locationAddress: sharedLocation, coordinates: sharedCoordinates ? { latitude: sharedCoordinates.lat, longitude: sharedCoordinates.lng } : null, region, addressLabel, addressCity, addressPincode, saveAddress: saveAddressForFuture, savedAddressId, sharedDate, preferredTime, phone, paymentMethod, couponCode, couponDiscount, guestName, notificationEmail, phoneChallenges, bookingId, paymentBookingId, checkoutId, quotedTotal }
       sessionStorage.setItem(BOOKING_DRAFT_KEY, JSON.stringify(bookingDraft))
     }, DRAFT_PERSIST_DELAY_MS)
     return () => window.clearTimeout(timer)
-  }, [idempotencyKey, selectedServices, serviceEntries, hasInitializedServiceEntries, serviceDetails, capacity, step, getValues, sharedLocation, sharedCoordinates, sharedDate, region, addressLabel, addressCity, addressPincode, saveAddressForFuture, savedAddressId, preferredTime, phone, paymentMethod, couponCode, couponDiscount, guestName, notificationEmail, phoneChallenges, bookingId, paymentBookingId, quotedTotal])
+  }, [idempotencyKey, selectedServices, serviceEntries, hasInitializedServiceEntries, serviceDetails, capacity, step, getValues, sharedLocation, sharedCoordinates, sharedDate, region, addressLabel, addressCity, addressPincode, saveAddressForFuture, savedAddressId, preferredTime, phone, paymentMethod, couponCode, couponDiscount, guestName, notificationEmail, phoneChallenges, bookingId, paymentBookingId, checkoutId, quotedTotal])
   useEffect(() => () => {
     sessionStorage.removeItem(BOOKING_DRAFT_KEY)
   }, [])
@@ -839,6 +841,7 @@ export default function BookingScreen() {
     setOtpPendingPhone(null)
     setBookingId(null)
     setPaymentBookingId(null)
+    setCheckoutId(null)
     setBookingReference(null)
     setQuotedTotal(null)
     setError(null)
@@ -890,52 +893,96 @@ export default function BookingScreen() {
       let currentBookingId = bookingId
       let currentPaymentBookingId = paymentBookingId
       let currentBookingReference = bookingReference
+      let currentCheckoutId = checkoutId
       let payableTotal = quotedTotal ?? total
-      if (!customerDemoDataEnabled && !currentBookingId) {
-        const booking = multiServiceUiEnabled
-          ? await createMultiServiceOrder.mutateAsync({
+      let paymentVerification: { orderId: string; reference?: string } | null = null
+      const multiServicePayload = {
+        idempotencyKey,
+        paymentMethod,
+        phone: normalizedPhone,
+        notificationEmail: bookingNotificationEmail,
+        phoneVerificationChallengeId: phoneChallenges[normalizedPhone],
+        couponCode: couponCode || undefined,
+        items: serviceItems.map((item) => {
+          const serviceOption = serviceCatalog.find((service) => service.code === item.serviceId)
+          const quantity = Number.parseInt(item.tankerCount ?? item.quantity ?? '1', 10)
+          return {
+            serviceId: item.serviceId,
+            quantity: Number.isFinite(quantity) && quantity > 0 ? quantity : 1,
+            quantityUnit: serviceOption?.unit ?? serviceOption?.service_type?.unit,
+            location: item.location ?? sharedDeliveryAddress,
+            deliveryDate: item.deliveryDate ?? primaryDeliveryDate,
+            slot: item.preferredTime,
+            latitude: item.latitude,
+            longitude: item.longitude,
+            capacity: item.capacity,
+            waterType: item.waterType,
+            serviceType: item.serviceType,
+            details: { ...item },
+          }
+        }),
+      }
+      if (!customerDemoDataEnabled && paymentMethod === 'gateway') {
+        const checkout = multiServiceUiEnabled
+          ? await customerApi.createMultiServiceCheckout({
+            ...multiServicePayload,
+            paymentMethod: 'gateway',
+          })
+          : await customerApi.createBookingCheckout({
             idempotencyKey,
-            paymentMethod,
+            serviceId: primaryService.serviceId,
+            services: serviceItems,
+            capacity: primaryService.capacity ?? capacity,
+            location: primaryService.location ?? sharedDeliveryAddress,
+            deliveryDate: primaryDeliveryDate,
+            preferredTime,
+            notes: details.notes,
+            couponCode,
             phone: normalizedPhone,
             notificationEmail: bookingNotificationEmail,
             phoneVerificationChallengeId: phoneChallenges[normalizedPhone],
-            couponCode: couponCode || undefined,
-            items: serviceItems.map((item) => {
-              const serviceOption = serviceCatalog.find((service) => service.code === item.serviceId)
-              const quantity = Number.parseInt(item.tankerCount ?? item.quantity ?? '1', 10)
-              return {
-                serviceId: item.serviceId,
-                quantity: Number.isFinite(quantity) && quantity > 0 ? quantity : 1,
-                quantityUnit: serviceOption?.unit ?? serviceOption?.service_type?.unit,
-                location: item.location ?? sharedDeliveryAddress,
-                deliveryDate: item.deliveryDate ?? primaryDeliveryDate,
-                slot: item.preferredTime,
-                latitude: item.latitude,
-                longitude: item.longitude,
-                capacity: item.capacity,
-                waterType: item.waterType,
-                serviceType: item.serviceType,
-                details: { ...item },
-              }
-            }),
+            latitude: sharedCoordinates?.lat,
+            longitude: sharedCoordinates?.lng,
+            paymentMethod: 'gateway',
           })
+        currentCheckoutId = checkout.checkoutId
+        setCheckoutId(currentCheckoutId)
+        payableTotal = checkout.quote.totalPaise / 100
+        setQuotedTotal(payableTotal)
+        paymentVerification = await razorpay.pay(
+          payableTotal,
+          { checkoutId: currentCheckoutId },
+          { name: user?.name ?? (guestName || 'Urban Tanker customer'), email: user?.username, phone: `+91${normalizedPhone}` },
+        )
+      } else if (!customerDemoDataEnabled && currentCheckoutId && paymentMethod === 'cod') {
+        const booking = await customerApi.settleCheckoutCashOnDelivery(currentCheckoutId)
+        currentBookingId = booking.id
+        currentPaymentBookingId = booking.id
+        currentBookingReference = booking.reference ?? currentBookingReference
+        payableTotal = quotedTotal ?? total
+        trackBookingCreated(booking.id)
+      } else if (!customerDemoDataEnabled && currentCheckoutId && paymentMethod === 'wallet') {
+        throw new Error('Complete the online checkout or choose cash on delivery before switching payment methods.')
+      } else if (!customerDemoDataEnabled && !currentBookingId) {
+        const booking = multiServiceUiEnabled
+          ? await createMultiServiceOrder.mutateAsync(multiServicePayload)
           : await createBooking.mutateAsync({
-          idempotencyKey,
-          serviceId: primaryService.serviceId,
-          services: serviceItems,
-          capacity: primaryService.capacity ?? capacity,
-          location: primaryService.location ?? sharedDeliveryAddress,
-          deliveryDate: primaryDeliveryDate,
-          preferredTime,
-          notes: details.notes,
-          couponCode,
-          phone: normalizedPhone,
-          notificationEmail: bookingNotificationEmail,
-          phoneVerificationChallengeId: phoneChallenges[normalizedPhone],
-          latitude: sharedCoordinates?.lat,
-          longitude: sharedCoordinates?.lng,
-          paymentMethod,
-        })
+            idempotencyKey,
+            serviceId: primaryService.serviceId,
+            services: serviceItems,
+            capacity: primaryService.capacity ?? capacity,
+            location: primaryService.location ?? sharedDeliveryAddress,
+            deliveryDate: primaryDeliveryDate,
+            preferredTime,
+            notes: details.notes,
+            couponCode,
+            phone: normalizedPhone,
+            notificationEmail: bookingNotificationEmail,
+            phoneVerificationChallengeId: phoneChallenges[normalizedPhone],
+            latitude: sharedCoordinates?.lat,
+            longitude: sharedCoordinates?.lng,
+            paymentMethod,
+          })
         currentBookingId = booking.id
         currentPaymentBookingId = 'legacyBookingId' in booking && typeof booking.legacyBookingId === 'string'
           ? booking.legacyBookingId
@@ -948,30 +995,19 @@ export default function BookingScreen() {
         setPaymentBookingId(currentPaymentBookingId)
         trackBookingCreated(currentBookingId)
       }
-      if (!customerDemoDataEnabled && paymentMethod === 'gateway' && currentPaymentBookingId) {
-        try {
-          await razorpay.pay(payableTotal, { bookingId: currentPaymentBookingId }, { name: user?.name ?? (guestName || 'Urban Tanker customer'), email: user?.username, phone: `+91${normalizedPhone}` })
-        } catch (paymentError) {
-          // Closing Razorpay without paying removes the booking, so the customer starts clean on the next attempt.
-          if (paymentError instanceof CheckoutError && paymentError.kind === 'cancelled') {
-            if (multiServiceUiEnabled) {
-              if (!currentBookingId) {
-                setError(c.errors.paymentCancelled)
-                return
-              }
-              await customerApi.cancelUnpaidMultiServiceOrder(currentBookingId, couponCode || undefined)
-            } else {
-              await customerApi.cancelOnlinePayment(currentPaymentBookingId, couponCode || undefined)
-            }
-            setBookingId(null)
-            setPaymentBookingId(null)
-            setError(c.errors.paymentCancelled)
-            return
-          }
-          throw paymentError
-        }
+      if (paymentVerification) {
+        trackBookingCreated(paymentVerification.orderId)
+        currentBookingId = paymentVerification.orderId
+        currentPaymentBookingId = paymentVerification.orderId
+        currentBookingReference = paymentVerification.reference ?? currentBookingReference
       }
-      finishBooking(currentBookingId, currentPaymentBookingId, payableTotal, paymentMethod, currentBookingReference)
+      finishBooking(
+        currentBookingId,
+        currentPaymentBookingId,
+        payableTotal,
+        paymentMethod,
+        currentBookingReference,
+      )
     } catch (paymentError) {
       if (paymentError instanceof CheckoutError) setPaymentFailure(paymentError)
       else setError(paymentError instanceof Error ? paymentError.message : c.errors.bookingFailed)
@@ -990,7 +1026,13 @@ export default function BookingScreen() {
       const verified = await razorpay.verifyPending(paymentFailure.pending)
       trackBookingCreated(verified.orderId)
       setPaymentFailure(null)
-      finishBooking(bookingId, paymentBookingId ?? verified.orderId, quotedTotal ?? total)
+      finishBooking(
+        verified.orderId,
+        verified.orderId,
+        quotedTotal ?? total,
+        'gateway',
+        verified.reference ?? bookingReference,
+      )
     } catch (verifyError) {
       if (verifyError instanceof CheckoutError) setPaymentFailure(verifyError)
       else setError(verifyError instanceof Error ? verifyError.message : c.errors.bookingFailed)
@@ -998,14 +1040,33 @@ export default function BookingScreen() {
   }
 
   async function payOnDeliveryInstead() {
-    if (!codEnabled || !bookingId || !paymentBookingId) return
+    if (!codEnabled) return
     setIsSubmitting(true)
     setError(null)
     try {
-      await customerApi.switchBookingToCashOnDelivery(paymentBookingId)
+      let finalBookingId = bookingId
+      let finalPaymentBookingId = paymentBookingId
+      let finalReference = bookingReference
+      if (checkoutId) {
+        const booking = await customerApi.settleCheckoutCashOnDelivery(checkoutId)
+        finalBookingId = booking.id
+        finalPaymentBookingId = booking.id
+        finalReference = booking.reference ?? finalReference
+        trackBookingCreated(booking.id)
+      } else if (bookingId && paymentBookingId) {
+        await customerApi.switchBookingToCashOnDelivery(paymentBookingId)
+      } else {
+        return
+      }
       setValue('paymentMethod', 'cod')
       setPaymentFailure(null)
-      finishBooking(bookingId, paymentBookingId, quotedTotal ?? total, 'cod')
+      finishBooking(
+        finalBookingId,
+        finalPaymentBookingId,
+        quotedTotal ?? total,
+        'cod',
+        finalReference,
+      )
     } catch (switchError) {
       setError(switchError instanceof Error ? switchError.message : c.errors.bookingFailed)
     } finally { setIsSubmitting(false) }

@@ -60,8 +60,26 @@ vi.mock('../middleware/auth.js', () => ({
     Object.assign(request, { authUser: { id: mocks.userId, email: 'customer@example.com' } })
     next()
   },
+  requireRole: () => (_request: unknown, _response: unknown, next: () => void) => next(),
+  requireAdminScope: () => (_request: unknown, _response: unknown, next: () => void) => next(),
 }))
 vi.mock('../services/scaling.js', () => ({ limiterStore: () => undefined }))
+vi.mock('express-rate-limit', () => ({
+  default: () => (_request: unknown, _response: unknown, next: () => void) => next(),
+}))
+vi.mock('../services/pricing.js', () => ({
+  customerHasGstWaiver: vi.fn().mockResolvedValue(false),
+  GST_PERCENTAGE: 18,
+  GST_RATE: 0.18,
+  quoteServices: vi.fn().mockResolvedValue({
+    subtotalPaise: 10000,
+    gstPaise: 1800,
+    discountPaise: 0,
+    totalPaise: 11800,
+    couponId: null,
+  }),
+  testPricingPerServicePaise: vi.fn(() => null),
+}))
 
 import customerRouter from './customer.js'
 import { config } from '../config.js'
@@ -134,6 +152,9 @@ beforeEach(() => {
       mocks.emailChallengeConsumed = true
       return { data: { id: '22222222-2222-4222-8222-222222222222' }, error: null }
     }
+    if (table === 'booking_checkouts' && operations.some((operation) => operation.name === 'insert')) {
+      return { data: { id: 'checkout-standard' }, error: null }
+    }
     return { data: null, error: null }
   })
 })
@@ -161,6 +182,52 @@ describe('account phone verification on customer orders', () => {
     expect(response.status).toBe(400)
     expect(response.body.error).toBe('Invalid booking')
     expect(mocks.calls).toEqual([])
+  })
+
+  it('creates a gateway checkout without persisting a booking before payment', async () => {
+    config.featureFlags.online_payment_enabled = true
+    mocks.bookingChallengeAvailable = true
+
+    const response = await request(buildApp()).post('/checkouts').send({
+      serviceId: 'water_tanker',
+      capacity: '6000 litres',
+      location: '12 Main Road, Chennai',
+      deliveryDate: '2099-01-05',
+      phone: '9876543210',
+      phoneVerificationChallengeId: '11111111-1111-4111-8111-111111111111',
+      paymentMethod: 'gateway',
+      idempotencyKey: 'f28f6a24-e291-4e50-a216-f4e3bd605d49',
+    })
+
+    expect(response.status, JSON.stringify(response.body)).toBe(201)
+    expect(response.body).toMatchObject({
+      checkoutId: 'checkout-standard',
+      quote: { totalPaise: 11800 },
+    })
+    expect(mocks.calls.some(({ table, operations }) =>
+      table === 'booking_checkouts' && operations.some((operation) => operation.name === 'insert'),
+    )).toBe(true)
+    expect(mocks.calls.some(({ table, operations }) =>
+      table === 'bookings' && operations.some((operation) => operation.name === 'insert'),
+    )).toBe(false)
+  })
+
+  it('rejects direct gateway booking requests from clients that skip checkout', async () => {
+    config.featureFlags.online_payment_enabled = true
+
+    const response = await request(buildApp()).post('/orders').send({
+      serviceId: 'water_tanker',
+      capacity: '6000 litres',
+      location: '12 Main Road, Chennai',
+      deliveryDate: '2099-01-05',
+      paymentMethod: 'gateway',
+    })
+
+    expect(response.status).toBe(409)
+    expect(response.body.code).toBe('PAYMENT_CHECKOUT_REQUIRED')
+    expect(mocks.calls.some(({ table, operations }) =>
+      table === 'bookings' && operations.some((operation) => operation.name === 'insert'),
+    )).toBe(false)
   })
 
   it('still requires a fresh per-order contact OTP when the account phone is verified', async () => {

@@ -17,7 +17,7 @@ import { allocateServiceAmountsPaise } from '../services/pricingMath.js'
 import { getManualAssignmentModeEnabled } from '../services/manualAssignmentMode.js'
 import { isPhoneVerificationRequired, isPhoneVerified } from '../services/phoneVerification.js'
 import { createInvoiceIfEligible } from '../services/invoices.js'
-import { debitWalletForBooking } from './customer.js'
+import { debitWalletForBooking } from '../services/wallet.js'
 import { vendorAccrualPaise } from '../services/pricingMath.js'
 import { bookingNotificationEmailSchema } from '../lib/schemas.js'
 
@@ -321,6 +321,115 @@ async function loadCustomerOrder(orderId: string, customerId: string) {
   }
 }
 
+type MultiServiceCheckoutRequest = {
+  checkoutType: 'multi_service_order'
+  order: {
+    reference: string
+    customer_phone_e164: string
+    location: string
+    legacy_service_details: Record<string, unknown>[]
+  }
+  items: Record<string, unknown>[]
+  notificationEmail?: string
+  quote?: {
+    subtotalPaise: number
+    gstPaise: number
+    bundleDiscountPaise: number
+    deliveryChargesPaise: number
+    totalPaise: number
+  }
+}
+
+export async function createMultiServiceCheckoutOrder(checkout: {
+  id: string
+  customer_id: string
+  quoted_amount_paise: number
+  coupon_id: string | null
+  booking_request: unknown
+}, method: 'gateway' | 'cod'): Promise<{ bookingId: string; created: boolean; orderRecordId: string } | null> {
+  const stored = checkout.booking_request as Partial<MultiServiceCheckoutRequest> | null
+  if (
+    !stored ||
+    stored.checkoutType !== 'multi_service_order' ||
+    !stored.order ||
+    !Array.isArray(stored.items)
+  ) {
+    throw new Error('Multi-service checkout request is invalid.')
+  }
+
+  let redeemedAt: string | null = null
+  if (checkout.coupon_id) {
+    redeemedAt = new Date().toISOString()
+    const { error } = await supabase.from('coupon_redemptions').insert({
+      coupon_id: checkout.coupon_id,
+      customer_id: checkout.customer_id,
+      redeemed_at: redeemedAt,
+    })
+    if (error?.code === '23505' && method === 'cod') return null
+    if (error?.code === '23505') {
+      logger.warn('multi_service.checkout_coupon_already_redeemed', { checkoutId: checkout.id })
+    } else if (error) {
+      throw error
+    }
+  }
+
+  const { data, error } = await supabase.rpc('create_multi_service_order', {
+    p_order: {
+      ...stored.order,
+      customer_id: checkout.customer_id,
+      idempotency_key: checkout.id,
+      payment_method: method,
+      total_paise: checkout.quoted_amount_paise,
+    },
+    p_items: stored.items,
+    p_payment: method === 'gateway'
+      ? { provider: 'razorpay', status: 'paid' }
+      : { provider: 'cash_on_delivery', status: 'pending' },
+  })
+  if (error) {
+    if (redeemedAt && checkout.coupon_id) {
+      await supabase.from('coupon_redemptions').delete()
+        .eq('coupon_id', checkout.coupon_id)
+        .eq('customer_id', checkout.customer_id)
+        .eq('redeemed_at', redeemedAt)
+    }
+    throw error
+  }
+  const result = data as { created?: boolean; order?: { id?: string }; legacyBookingId?: string }
+  if (!result.order?.id || !result.legacyBookingId) {
+    throw new Error('The paid multi-service order response was invalid.')
+  }
+  if (stored.notificationEmail) {
+    const { error: emailError } = await supabase.from('bookings')
+      .update({ customer_email: stored.notificationEmail })
+      .eq('id', result.legacyBookingId)
+      .eq('customer_id', checkout.customer_id)
+    if (emailError) throw emailError
+  }
+  const { data: normalizedItems, error: itemError } = await supabase.from('order_items')
+    .select('id,service_type_id,latitude,longitude,status')
+    .eq('order_id', result.order.id)
+  if (itemError) throw itemError
+  if (result.created) {
+    try {
+      await dispatchOrder(result.order.id, normalizedItems ?? [])
+    } catch (dispatchError) {
+      logger.error('multi_service.dispatch_failed', {
+        orderId: result.order.id,
+        error: dispatchError instanceof Error ? dispatchError.message : String(dispatchError),
+      })
+    }
+  }
+  const normalized = await loadCustomerOrder(result.order.id, checkout.customer_id)
+  if (normalized.error) throw normalized.error
+  emitRealtimeToUser(checkout.customer_id, 'multi_service.order.created', normalized.order)
+  return {
+    bookingId: result.legacyBookingId,
+    created: result.created === true,
+    orderRecordId: result.order.id,
+  }
+}
+
 const legacyRouterAuth = (request: express.Request, response: express.Response, next: express.NextFunction) => config.featureFlags.AUTH_MOUNT_ONCE ? next() : requireAuth(request, response, next)
 customer.use(legacyRouterAuth, requireRole('customer'))
 customer.get('/service-types', async (request, response) => {
@@ -355,6 +464,22 @@ customer.post('/multi-service-orders', async (request, response) => {
   if (parsed.data.paymentMethod === 'wallet' && !config.featureFlags.wallet_enabled) return response.status(403).json({ error: 'Wallet is currently disabled. Choose another payment method.' })
   if (parsed.data.paymentMethod === 'cod' && !config.featureFlags.cod_enabled) return response.status(403).json({ error: 'Cash on delivery is currently disabled. Choose another payment method.' })
   if (parsed.data.paymentMethod === 'gateway' && !config.featureFlags.online_payment_enabled) return response.status(503).json({ error: 'Online payments are currently unavailable. Please choose another available payment method.' })
+  if (parsed.data.paymentMethod === 'gateway' && parsed.data.idempotencyKey) {
+    const { data: existing, error } = await supabase.from('booking_checkouts')
+      .select('id,status,quoted_amount_paise,booking_request')
+      .eq('customer_id', customerId)
+      .eq('idempotency_key', parsed.data.idempotencyKey)
+      .maybeSingle()
+    if (error) return databaseFailure(response, 'multi_service.checkout_lookup_failed', error, 500)
+    if (existing?.status === 'booked') return response.status(409).json({ error: 'This booking has already been paid.' })
+    if (existing) {
+      const request = existing.booking_request as MultiServiceCheckoutRequest
+      return response.status(200).json({
+        checkoutId: existing.id,
+        quote: request.quote ?? { totalPaise: Number(existing.quoted_amount_paise) },
+      })
+    }
+  }
   if (parsed.data.idempotencyKey) {
     const { data: previous, error: previousError } = await supabase.from('orders').select('id,legacy_booking_id')
       .eq('customer_id', customerId).eq('idempotency_key', parsed.data.idempotencyKey).maybeSingle()
@@ -373,7 +498,9 @@ customer.post('/multi-service-orders', async (request, response) => {
     }
   }
   const contact = await verifyBookingContact(customerId, parsed.data.phone, parsed.data.phoneVerificationChallengeId)
-  if (contact.error) return response.status(400).json({ error: contact.error })
+  if (contact.error || !contact.phone) {
+    return response.status(400).json({ error: contact.error ?? 'Verify the booking contact number before placing this order.' })
+  }
   const { data: services, error: serviceError } = await supabase.from('service_types')
     .select('id,code,name,min_quantity,max_quantity,quantity_unit,active')
     .in('code', parsed.data.items.map((item) => item.serviceId)).eq('active', true)
@@ -427,6 +554,61 @@ customer.post('/multi-service-orders', async (request, response) => {
     discount_paise: discountByItem[index]!,
   }))
   const reference = createReference()
+  const quoteSummary = {
+    subtotalPaise: quote.subtotalPaise,
+    gstPaise: quote.gstPaise,
+    bundleDiscountPaise: bundleDiscount,
+    deliveryChargesPaise: deliveryCharges.reduce((sum, amount) => sum + amount, 0),
+    totalPaise,
+  }
+  if (parsed.data.paymentMethod === 'gateway') {
+    if (totalPaise <= 0) return response.status(400).json({ error: 'The online order amount is invalid.' })
+    const bookingRequest: MultiServiceCheckoutRequest = {
+      checkoutType: 'multi_service_order',
+      order: {
+        reference,
+        customer_phone_e164: contact.phone,
+        location: items[0]!.location,
+        legacy_service_details: items.map((item, index) => ({
+          serviceId: item.serviceId,
+          quantity: item.quantity,
+          location: item.location,
+          deliveryDate: item.deliveryDate,
+          preferredTime: item.slot,
+          invoice_line: quote.invoiceLineItems?.[index],
+        })),
+      },
+      items: itemRows,
+      notificationEmail,
+      quote: quoteSummary,
+    }
+    const { data: checkout, error } = await supabase.from('booking_checkouts').insert({
+      customer_id: customerId,
+      idempotency_key: parsed.data.idempotencyKey ?? null,
+      booking_request: bookingRequest,
+      quoted_amount_paise: totalPaise,
+      coupon_id: quote.couponId,
+      status: 'awaiting_payment',
+    }).select('id').single()
+    if (error?.code === '23505' && parsed.data.idempotencyKey) {
+      const { data: existing, error: lookupError } = await supabase.from('booking_checkouts')
+        .select('id,status,quoted_amount_paise,booking_request')
+        .eq('customer_id', customerId)
+        .eq('idempotency_key', parsed.data.idempotencyKey)
+        .maybeSingle()
+      if (lookupError) return databaseFailure(response, 'multi_service.checkout_lookup_failed', lookupError, 500)
+      if (existing?.status === 'booked') return response.status(409).json({ error: 'This booking has already been paid.' })
+      if (existing) {
+        const existingRequest = existing.booking_request as MultiServiceCheckoutRequest
+        return response.status(200).json({
+          checkoutId: existing.id,
+          quote: existingRequest.quote ?? { totalPaise: Number(existing.quoted_amount_paise) },
+        })
+      }
+    }
+    if (error || !checkout) return databaseFailure(response, 'multi_service.checkout_create_failed', error, 500)
+    return response.status(201).json({ checkoutId: checkout.id, quote: quoteSummary })
+  }
   const paymentInput = {
     provider: parsed.data.paymentMethod === 'cod' ? 'cash_on_delivery' : parsed.data.paymentMethod === 'wallet' ? 'wallet' : 'razorpay',
     status: parsed.data.paymentMethod === 'wallet' ? 'paid' : 'pending',

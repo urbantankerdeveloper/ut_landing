@@ -143,7 +143,7 @@ async function verifyCheckoutPayment(response: Response, customerId: string, ord
   try {
     const outcome = await settleBookingCheckout(checkout as CheckoutRow, 'gateway', { provider_payment_id: paymentId, status: 'paid', ...details })
     if (outcome.status !== 'booked') return response.status(409).json({ error: 'This booking is already being processed. Refresh and try again.' })
-    response.json({ verified: true, orderId: outcome.booking.id })
+    response.json({ verified: true, orderId: outcome.booking.id, reference: outcome.booking.reference })
   } catch (settleError) {
     return databaseFailure(response, 'payments.verify_failed', settleError, 500)
   }
@@ -169,7 +169,7 @@ router.post('/razorpay/verify', requireAuth, async (request, response) => {
     } catch (error) {
       return databaseFailure(response, 'payments.invoice_generation_failed', error, 500)
     }
-    return response.json({ verified: true, orderId: payment.booking_id })
+    return response.json({ verified: true, orderId: payment.booking_id, reference: booking.reference })
   }
   const entity = await fetchRazorpayPayment(parsed.data.paymentId, keys)
   if (!entity) return response.status(503).json({ error: 'Payment status could not be confirmed. Retry confirmation; do not make another payment.' })
@@ -189,7 +189,7 @@ router.post('/razorpay/verify', requireAuth, async (request, response) => {
   } catch (invoiceError) {
     return databaseFailure(response, 'payments.invoice_generation_failed', invoiceError, 500)
   }
-  response.json({ verified: true, orderId: payment.booking_id })
+  response.json({ verified: true, orderId: payment.booking_id, reference: booking.reference })
 })
 // The webhook is the source of truth for checkouts too, so a payment still lands when the client never calls verify.
 async function settleCheckoutFromWebhook(response: Response, checkout: CheckoutRow, status: 'paid' | 'pending' | 'failed', event: unknown, entity: RazorpayPaymentEntity & { id?: string; order_id?: string; amount?: number }) {

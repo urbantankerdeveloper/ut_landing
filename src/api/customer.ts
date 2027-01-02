@@ -19,9 +19,10 @@ export type CustomerProfileUpdate = Pick<CustomerProfile, 'name' | 'email'> & { 
 export type TrackingLocationSource = 'live' | 'registered'
 export type TrackingSnapshot = { orderId: string; status: string; driverAssigned?: boolean; latitude?: number; longitude?: number; customerLatitude?: number; customerLongitude?: number; eta?: string; vehicle?: string; driver?: string; driverPhone?: string; otpRequired?: boolean; recorded_at?: string; recordedAt?: string; trackingAvailable?: boolean; locationSource?: TrackingLocationSource }
 export type PaymentOrder = { id: string; amount: number; currency: string; keyId?: string }
-export type PaymentVerification = { verified: boolean; orderId: string }
+export type PaymentVerification = { verified: boolean; orderId: string; reference?: string }
 export type CreateBookingResult = { id: string; reference?: string; order_group_reference?: string; order_group_size?: number; tasks?: Record<string, unknown>[]; quoted_amount_paise?: number; quote?: { totalPaise: number } }
-export type PaymentTarget = { bookingId: string }
+export type BookingCheckoutResult = { checkoutId: string; quote: { totalPaise: number } }
+export type PaymentTarget = { bookingId: string } | { checkoutId: string }
 export type PaymentReceipt = { status: 'pending' | 'paid' | 'failed' | 'refunded'; amountPaise: number; currency: string; method: string | null; cardNetwork: string | null; cardLast4: string | null; bank: string | null; wallet: string | null; vpa: string | null; capturedAt: string | null; feePaise: number | null; taxPaise: number | null; refundedPaise: number | null }
 export type BookingPaymentMethod = 'wallet' | 'gateway' | 'cod'
 export type BookingServiceDetails = { serviceId: string; capacity?: string; waterType?: string; tankerCount?: string; serviceType?: string; quantity?: string; depth?: string; grade?: string; pump?: string; pickupLocation?: string; materialType?: string; details: string; deliveryDate?: string; preferredTime?: string; location?: string; phone?: string; latitude?: number; longitude?: number; phoneVerificationChallengeId?: string }
@@ -203,7 +204,9 @@ async function verifyRazorpayPayment(payload: { orderId: string; paymentId: stri
   try {
     return await apiFetch<PaymentVerification>('/payment/razorpay/verify', { method: 'POST', body: JSON.stringify(payload) })
   } catch (error) {
-    if (error instanceof ApiError && error.status === 409 && /already been processed/i.test(error.serverMessage ?? '')) return { verified: true, orderId: payload.orderId }
+    if (error instanceof ApiError && error.status === 409 && /already been processed/i.test(error.serverMessage ?? '')) {
+      return { verified: true, orderId: payload.orderId }
+    }
     throw error
   }
 }
@@ -233,7 +236,10 @@ export const customerApi = {
   pricing: () => apiFetch<{ gstPercentage: number; gstRate: number; gstWaived?: boolean; testPricingPerServicePaise?: number | null }>('/customer/pricing'),
   pricingForCustomer: () => apiFetch<{ gstPercentage: number; gstRate: number; gstWaived: boolean; testPricingPerServicePaise?: number | null }>('/customer/pricing/me'),
   createBooking: (payload: CreateBookingPayload) => apiFetch<CreateBookingResult>('/customer/orders/quote', { method: 'POST', body: JSON.stringify(payload) }),
+  createBookingCheckout: (payload: CreateBookingPayload) => apiFetch<BookingCheckoutResult>('/customer/checkouts', { method: 'POST', body: JSON.stringify(payload) }),
+  settleCheckoutCashOnDelivery: (checkoutId: string) => apiFetch<CreateBookingResult>(`/customer/checkouts/${checkoutId}/cash-on-delivery`, { method: 'POST' }),
   createMultiServiceOrder: (payload: { couponCode?: string; idempotencyKey: string; paymentMethod: BookingPaymentMethod; phone?: string; notificationEmail?: string; phoneVerificationChallengeId?: string; items: MultiServiceOrderItemInput[] }) => apiFetch<MultiServiceOrderResult>('/customer/multi-service-orders', { method: 'POST', body: JSON.stringify(payload) }),
+  createMultiServiceCheckout: (payload: { couponCode?: string; idempotencyKey: string; paymentMethod: 'gateway'; phone?: string; notificationEmail?: string; phoneVerificationChallengeId?: string; items: MultiServiceOrderItemInput[] }) => apiFetch<BookingCheckoutResult>('/customer/multi-service-orders', { method: 'POST', body: JSON.stringify(payload) }),
   cancelUnpaidMultiServiceOrder: (orderId: string, couponCode?: string) => apiFetch<void>(`/customer/multi-service-orders/${orderId}/cancel-online-payment`, { method: 'POST', body: JSON.stringify({ couponCode }) }),
   updateMultiServiceOrderItem: (orderId: string, itemId: string, payload: { location?: string; scheduledFor?: string; slot?: string; latitude?: number; longitude?: number }) => apiFetch<unknown>(`/customer/orders/${orderId}/items/${itemId}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   cancelMultiServiceOrderItem: (orderId: string, itemId: string) => apiFetch<unknown>(`/customer/orders/${orderId}/items/${itemId}`, { method: 'DELETE' }),

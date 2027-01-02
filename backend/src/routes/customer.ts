@@ -6,7 +6,7 @@ import { supabase } from '../supabase.js'
 import { logger } from '../lib/logger.js'
 import { bookingSchema } from '../lib/schemas.js'
 import { customerHasGstWaiver, GST_PERCENTAGE, GST_RATE, quoteServices, testPricingPerServicePaise, type InvoiceLineSnapshot } from '../services/pricing.js'
-import { generateMissingCustomerInvoices } from '../services/invoices.js'
+import { createInvoiceIfEligible, generateMissingCustomerInvoices } from '../services/invoices.js'
 import { emitRealtimeToUser, emitRealtimeToVendor } from '../services/realtime.js'
 import { sendPushNotification } from '../services/pushNotifications.js'
 import { isJpeg, selfieBucket, selfieMaxBytes, selfieObjectPath } from '../services/selfie.js'
@@ -23,6 +23,8 @@ import { limiterStore } from '../services/scaling.js'
 import { isPhoneVerificationRequired, isPhoneVerified, logPhoneVerificationAudit } from '../services/phoneVerification.js'
 import { profileAvatarBucket, profileAvatarMaxBytes, signedProfileAvatarUrl } from '../services/profileAvatar.js'
 import { authenticatedRateLimitKey, requireAuth } from '../middleware/auth.js'
+import { debitWalletForBooking } from '../services/wallet.js'
+import { createMultiServiceCheckoutOrder } from './multiServiceOrders.js'
 const router = Router()
 const catalogCacheControl = 'private, max-age=30, stale-while-revalidate=120'
 const quoteLimit = rateLimit({ windowMs: 10 * 60 * 1000, limit: 20, standardHeaders: true, legacyHeaders: false, store: limiterStore('rl:customer:quote:', 'open'), passOnStoreError: true, keyGenerator: (request) => authenticatedRateLimitKey(request, () => request.authUser!.id), message: { error: 'Too many quote requests. Try again later.' } })
@@ -450,7 +452,7 @@ const claimableCheckoutStatuses = ['awaiting_payment', 'order_created', 'failed'
 export type CheckoutRow = {
   id: string
   customer_id: string
-  booking_request: z.infer<typeof bookingSchema>
+  booking_request: unknown
   quoted_amount_paise: number
   coupon_id: string | null
   status: string
@@ -471,6 +473,27 @@ async function bookingSummary(bookingId: string) {
   return data as BookingSummary
 }
 async function createCheckoutBooking(checkout: CheckoutRow, method: 'gateway' | 'cod') {
+  const rawRequest = checkout.booking_request
+  if (!rawRequest || typeof rawRequest !== 'object' || Array.isArray(rawRequest)) {
+    throw new Error('Checkout booking request is invalid.')
+  }
+  const requestRecord = rawRequest as Record<string, unknown>
+  if (requestRecord.checkoutType === 'multi_service_order') {
+    const result = await createMultiServiceCheckoutOrder(checkout, method)
+    if (!result) return null
+    const booking = await bookingSummary(result.bookingId)
+    const { error: linkError } = await supabase.from('booking_checkouts')
+      .update({ booking_id: booking.id, updated_at: new Date().toISOString() })
+      .eq('id', checkout.id)
+    if (linkError) throw linkError
+    if (result.created) emitRealtimeToUser(checkout.customer_id, 'booking.created', booking)
+    return { booking, created: result.created }
+  }
+  const invoiceLineItems = Array.isArray(requestRecord.invoiceLineItems)
+    ? requestRecord.invoiceLineItems as InvoiceLineSnapshot[]
+    : undefined
+  const data = bookingSchema.parse(requestRecord)
+  data.paymentMethod = method
   let redeemed = false
   if (checkout.coupon_id) {
     const { error } = await supabase.from('coupon_redemptions').insert({ coupon_id: checkout.coupon_id, customer_id: checkout.customer_id, redeemed_at: new Date().toISOString() })
@@ -481,7 +504,6 @@ async function createCheckoutBooking(checkout: CheckoutRow, method: 'gateway' | 
     } else if (error) throw error
     else redeemed = true
   }
-  const data = checkout.booking_request
   let result: { booking: CreatedBooking; created: boolean; bookings?: CreatedBooking[] }
   try {
     const services = getBookingServices(data)
@@ -492,7 +514,9 @@ async function createCheckoutBooking(checkout: CheckoutRow, method: 'gateway' | 
     if (config.featureFlags.multi_service_tasks_enabled && services.length > 1) {
       const weights = await quoteServices(services, undefined, checkout.customer_id, true)
       if (!weights.serviceAmountsPaise) throw new Error('Service prices could not be allocated.')
-      const taskAmountsPaise = allocateServiceAmountsPaise(checkout.quoted_amount_paise, weights.serviceAmountsPaise)
+      const taskAmountsPaise = invoiceLineItems
+        ? invoiceLineItems.map((item) => item.totalPaise)
+        : allocateServiceAmountsPaise(checkout.quoted_amount_paise, weights.serviceAmountsPaise)
       result = await createMultiServiceBookings({
         customerId: checkout.customer_id,
         groupId: crypto.randomUUID(),
@@ -501,6 +525,7 @@ async function createCheckoutBooking(checkout: CheckoutRow, method: 'gateway' | 
         services,
         data: { ...data, paymentMethod: method },
         taskAmountsPaise,
+        invoiceLineItems,
         vendors,
         payment: method === 'cod' ? { provider: 'cash_on_delivery', amount_paise: checkout.quoted_amount_paise, currency: 'INR', status: 'pending' } : undefined,
       })
@@ -509,7 +534,7 @@ async function createCheckoutBooking(checkout: CheckoutRow, method: 'gateway' | 
         customerId: checkout.customer_id,
         reference: bookingReference(),
         idempotencyKey: checkout.id,
-        booking: { ...bookingInsert(data, services, null, checkout.quoted_amount_paise), payment_method: method },
+        booking: { ...bookingInsert(data, services, null, checkout.quoted_amount_paise, invoiceLineItems), payment_method: method },
         vendors,
         payment: method === 'cod' ? { provider: 'cash_on_delivery', amount_paise: checkout.quoted_amount_paise, currency: 'INR', status: 'pending' } : undefined,
       })
@@ -563,6 +588,7 @@ export async function settleBookingCheckout(checkout: CheckoutRow, method: 'gate
   }
   if (!bookingId) return { status: 'conflict' }
   if (method === 'gateway' && payment) await recordCheckoutPayment(bookingId, checkout, payment)
+  if (method === 'gateway' && payment) await createInvoiceIfEligible(bookingId)
   if (method === 'gateway' && payment) {
     const { data: bookingContact, error: contactError } = await supabase
       .from('bookings')
@@ -581,23 +607,6 @@ export async function settleBookingCheckout(checkout: CheckoutRow, method: 'gate
   }
   return { status: 'booked', booking: booking ?? await bookingSummary(bookingId), created }
 }
-// Returns the debit transaction id, or null when the wallet cannot cover the amount. The debit is written first, then the balance re-read, so concurrent debits cannot overspend.
-export async function debitWalletForBooking(customerId: string, amountPaise: number): Promise<string | null> {
-  const { data: debit, error } = await supabase.from('wallet_transactions').insert({ customer_id: customerId, type: 'debit', amount: amountPaise / 100, status: 'completed' }).select('id').single()
-  if (error || !debit) throw error ?? new Error('Wallet debit could not be recorded')
-  const { data: rows, error: balanceError } = await supabase.from('wallet_transactions').select('type,amount').eq('customer_id', customerId).eq('status', 'completed')
-  if (balanceError) {
-    await supabase.from('wallet_transactions').delete().eq('id', debit.id)
-    throw balanceError
-  }
-  const balancePaise = (rows ?? []).reduce((sum, row) => sum + (row.type === 'credit' ? 1 : -1) * Math.round(Number(row.amount) * 100), 0)
-  if (balancePaise < 0) {
-    await supabase.from('wallet_transactions').delete().eq('id', debit.id)
-    return null
-  }
-  return debit.id as string
-}
-
 async function requireAccountPhoneVerification(customerId: string, response: Response) {
   if (!isPhoneVerificationRequired()) return true
   const { data: profile, error } = await supabase
@@ -628,9 +637,33 @@ async function placeQuotedBooking(request: Request, response: Response, includeQ
     ? parsed.data.notificationEmail
     : undefined
   if (!parsed.data.paymentMethod) return response.status(400).json({ error: 'Choose a payment method: wallet, online payment, or cash on delivery.' })
-  if (parsed.data.paymentMethod === 'wallet' && !config.featureFlags.wallet_enabled) return response.status(403).json({ error: 'Wallet is currently disabled. Choose another payment method.' })
-  if (parsed.data.paymentMethod === 'cod' && !config.featureFlags.cod_enabled) return response.status(403).json({ error: 'Cash on delivery is currently disabled. Choose another payment method.' })
-  if (parsed.data.paymentMethod === 'gateway' && !config.featureFlags.online_payment_enabled) return response.status(503).json({ error: 'Online payments are currently unavailable. Please choose another available payment method.' })
+  const method = parsed.data.paymentMethod
+  if (method === 'wallet' && !config.featureFlags.wallet_enabled) return response.status(403).json({ error: 'Wallet is currently disabled. Choose another payment method.' })
+  if (method === 'cod' && !config.featureFlags.cod_enabled) return response.status(403).json({ error: 'Cash on delivery is currently disabled. Choose another payment method.' })
+  if (method === 'gateway' && !config.featureFlags.online_payment_enabled) return response.status(503).json({ error: 'Online payments are currently unavailable. Please choose another available payment method.' })
+  if (method === 'gateway') return response.status(409).json({ code: 'PAYMENT_CHECKOUT_REQUIRED', error: 'Create an online payment checkout before placing this booking.' })
+  if (parsed.data.idempotencyKey) {
+    const { data: checkout, error: checkoutError } = await supabase.from('booking_checkouts')
+      .select('*')
+      .eq('customer_id', customerId)
+      .eq('idempotency_key', parsed.data.idempotencyKey)
+      .maybeSingle()
+    if (checkoutError) return databaseFailure(response, 'customer.checkout_lookup_failed', checkoutError, 500)
+    if (checkout) {
+      if (checkout.status === 'booked') return response.status(409).json({ error: 'This booking has already been paid.' })
+      if (method === 'wallet') {
+        return response.status(409).json({ error: 'Complete the online checkout or choose cash on delivery before switching payment methods.' })
+      }
+      try {
+        const settled = await settleBookingCheckout(checkout as CheckoutRow, 'cod')
+        if (settled.status === 'coupon_used') return response.status(409).json({ error: 'This coupon has already been used on this account.' })
+        if (settled.status === 'conflict') return response.status(409).json({ error: 'This booking is already being processed. Refresh and try again.' })
+        return response.status(settled.created ? 201 : 200).json(settled.booking)
+      } catch (settleError) {
+        return databaseFailure(response, 'customer.booking_failed', settleError, 500, 'Booking could not be saved. Please try again.')
+      }
+    }
+  }
   if (!config.REQUIRE_BOOKING_PHONE_VERIFICATION) {
     const { data: profile, error } = await supabase.from('profiles').select('phone_e164').eq('id', customerId).maybeSingle()
     if (error) return databaseFailure(response, 'customer.phone_verification_failed', error, 500)
@@ -655,7 +688,6 @@ async function placeQuotedBooking(request: Request, response: Response, includeQ
   } catch (error) {
     return quoteFailure(response, error)
   }
-  const method = parsed.data.paymentMethod
   const splitServices = config.featureFlags.multi_service_tasks_enabled && services.length > 1
   const clientQuote = { ...quote }
   delete clientQuote.serviceAmountsPaise
@@ -748,7 +780,7 @@ async function placeQuotedBooking(request: Request, response: Response, includeQ
           quote.invoiceLineItems,
         ),
         vendors,
-        sendTrackingConfirmation: method !== 'gateway',
+        sendTrackingConfirmation: true,
         payment: method === 'cod' ? { provider: 'cash_on_delivery', amount_paise: quote.totalPaise, currency: 'INR', status: 'pending' } : undefined,
       })
       result = { ...singleBooking, bookings: [] }
@@ -776,6 +808,103 @@ async function placeQuotedBooking(request: Request, response: Response, includeQ
     return databaseFailure(response, 'customer.booking_failed', error, 500, 'Booking could not be saved. Please try again.')
   }
 }
+router.post('/checkouts', quoteLimit, async (request, response) => {
+  const customerId = request.authUser!.id
+  if (!(await requireAccountPhoneVerification(customerId, response))) return
+  const parsed = bookingSchema.safeParse(request.body)
+  if (!parsed.success || parsed.data.paymentMethod !== 'gateway') {
+    return response.status(400).json({ error: 'Invalid online booking checkout.' })
+  }
+  if (!config.featureFlags.online_payment_enabled) {
+    return response.status(503).json({ error: 'Online payments are currently unavailable. Please choose another available payment method.' })
+  }
+
+  const idempotencyKey = parsed.data.idempotencyKey
+  if (idempotencyKey) {
+    const { data: existing, error } = await supabase.from('booking_checkouts')
+      .select('id,quoted_amount_paise')
+      .eq('customer_id', customerId)
+      .eq('idempotency_key', idempotencyKey)
+      .maybeSingle()
+    if (error) return databaseFailure(response, 'customer.checkout_lookup_failed', error, 500)
+    if (existing) {
+      return response.status(200).json({
+        checkoutId: existing.id,
+        quote: { totalPaise: Number(existing.quoted_amount_paise) },
+      })
+    }
+  }
+
+  const notificationEmail = request.authUser!.email?.toLowerCase().endsWith('@guest.urbantanker.local')
+    ? parsed.data.notificationEmail
+    : undefined
+  if (!config.REQUIRE_BOOKING_PHONE_VERIFICATION) {
+    const { data: profile, error } = await supabase.from('profiles')
+      .select('phone_e164')
+      .eq('id', customerId)
+      .maybeSingle()
+    if (error) return databaseFailure(response, 'customer.phone_verification_failed', error, 500)
+    const accountPhone = toE164IndianMobile(String(profile?.phone_e164 ?? ''))
+    if (!accountPhone) return response.status(400).json({ error: 'Add a mobile number to your account before booking.' })
+    parsed.data.phone = accountPhone.slice(-10)
+  }
+
+  const services = getBookingServices(parsed.data)
+  if (!services.length) return response.status(400).json({ error: 'At least one service is required' })
+  const verificationError = await validateServicePhoneVerification(
+    parsed.data,
+    services,
+    config.REQUIRE_BOOKING_PHONE_VERIFICATION,
+  )
+  if (verificationError) return response.status(verificationError.status).json({ error: verificationError.message })
+
+  let quote: Awaited<ReturnType<typeof quoteServices>>
+  try {
+    const needsInvoiceSnapshot = config.featureFlags.invoice_generation_enabled
+    quote = await quoteServices(
+      services,
+      parsed.data.couponCode,
+      customerId,
+      (config.featureFlags.multi_service_tasks_enabled && services.length > 1) || needsInvoiceSnapshot,
+      needsInvoiceSnapshot,
+    )
+  } catch (error) {
+    return quoteFailure(response, error)
+  }
+  if (!Number.isSafeInteger(quote.totalPaise) || quote.totalPaise <= 0) {
+    return response.status(400).json({ error: 'The online booking amount is invalid.' })
+  }
+
+  const checkoutRequest = {
+    ...parsed.data,
+    notificationEmail,
+    invoiceLineItems: quote.invoiceLineItems,
+  }
+  const { data: checkout, error } = await supabase.from('booking_checkouts').insert({
+    customer_id: customerId,
+    idempotency_key: idempotencyKey ?? null,
+    booking_request: checkoutRequest,
+    quoted_amount_paise: quote.totalPaise,
+    coupon_id: quote.couponId,
+    status: 'awaiting_payment',
+  }).select('id').single()
+  if (error?.code === '23505' && idempotencyKey) {
+    const { data: existing, error: lookupError } = await supabase.from('booking_checkouts')
+      .select('id,quoted_amount_paise')
+      .eq('customer_id', customerId)
+      .eq('idempotency_key', idempotencyKey)
+      .maybeSingle()
+    if (lookupError) return databaseFailure(response, 'customer.checkout_lookup_failed', lookupError, 500)
+    if (existing) {
+      return response.status(200).json({
+        checkoutId: existing.id,
+        quote: { totalPaise: Number(existing.quoted_amount_paise) },
+      })
+    }
+  }
+  if (error || !checkout) return databaseFailure(response, 'customer.checkout_create_failed', error, 500)
+  response.status(201).json({ checkoutId: checkout.id, quote: { totalPaise: quote.totalPaise } })
+})
 router.post('/orders', async (request, response) => placeQuotedBooking(request, response, false))
 router.post('/orders/quote', quoteLimit, async (request, response) => placeQuotedBooking(request, response, true))
 router.post('/checkouts/:checkoutId/cash-on-delivery', async (request, response) => {

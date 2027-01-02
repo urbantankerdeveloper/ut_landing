@@ -58,7 +58,7 @@ vi.mock('../services/sms.js', () => ({ sendTemplateSms: vi.fn().mockResolvedValu
 vi.mock('../services/manualAssignmentMode.js', () => ({ getManualAssignmentModeEnabled: vi.fn().mockResolvedValue(false) }))
 vi.mock('../services/pricing.js', () => ({ quoteServices: vi.fn(() => Promise.resolve(mocks.quote)) }))
 vi.mock('../services/invoices.js', () => ({ createInvoiceIfEligible: vi.fn() }))
-vi.mock('./customer.js', () => ({ debitWalletForBooking: vi.fn() }))
+vi.mock('../services/wallet.js', () => ({ debitWalletForBooking: vi.fn() }))
 
 import { config } from '../config.js'
 import { multiServiceAdminRoutes, multiServiceCustomerRoutes, multiServiceVendorRoutes, runMultiServiceOrderSweep } from './multiServiceOrders.js'
@@ -188,6 +188,53 @@ describe('multi-service order contracts', () => {
     expect(rpcArgs.p_payment).toMatchObject({ provider: 'cash_on_delivery', status: 'pending' })
     expect(mocks.calls.find((call) => call.table === 'bookings' && call.operations.some((operation) => operation.name === 'update'))?.operations)
       .toContainEqual({ name: 'update', args: [{ customer_email: 'guest@example.com' }] })
+  })
+
+  it('creates a checkout without creating order or booking records for gateway payments', async () => {
+    config.featureFlags.online_payment_enabled = true
+    mocks.quote = {
+      subtotalPaise: 5000,
+      gstPaise: 900,
+      serviceAmountsPaise: [5900],
+      invoiceLineItems: [
+        { serviceCode: 'water_tanker', description: 'Water', quantity: 1, subtotalPaise: 5000, taxPaise: 900, taxRate: 0.18, discountPaise: 0, totalPaise: 5900 },
+      ],
+    }
+    mocks.respond.mockImplementation((table, operations) => {
+      mocks.calls.push({ table, operations })
+      if (table === 'service_types') return {
+        data: [{ id: 'type-1', code: 'water_tanker', name: 'Water tanker', min_quantity: 1, max_quantity: 5, quantity_unit: 'load', active: true }],
+        error: null,
+      }
+      if (table === 'guest_otp_challenges') return { data: { id: 'challenge-1' }, error: null }
+      if (table === 'booking_checkouts' && operations.some((operation) => operation.name === 'insert')) {
+        return { data: { id: 'checkout-1' }, error: null }
+      }
+      return { data: null, error: null }
+    })
+
+    const response = await request(buildApp()).post('/customer/multi-service-orders').send({
+      paymentMethod: 'gateway',
+      idempotencyKey: 'f28f6a24-e291-4e50-a216-f4e3bd605d49',
+      phone: '9876543210',
+      phoneVerificationChallengeId: '11111111-1111-4111-8111-111111111111',
+      items: [{
+        serviceId: 'water_tanker',
+        quantity: 1,
+        location: '12 Main Road, Chennai',
+        deliveryDate: '2099-01-05',
+      }],
+    })
+
+    expect(response.status).toBe(201)
+    expect(response.body).toMatchObject({ checkoutId: 'checkout-1', quote: { totalPaise: 5900 } })
+    expect(mocks.rpcCalls).toEqual([])
+    expect(mocks.calls.some(({ table, operations }) =>
+      table === 'booking_checkouts' && operations.some((operation) => operation.name === 'insert'),
+    )).toBe(true)
+    expect(mocks.calls.some(({ table, operations }) =>
+      ['orders', 'order_items', 'bookings'].includes(table) && operations.some((operation) => operation.name === 'insert'),
+    )).toBe(false)
   })
 
   it('returns an existing parent order without consuming another OTP on an idempotent retry', async () => {
