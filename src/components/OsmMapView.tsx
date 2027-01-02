@@ -12,22 +12,45 @@ type Props = {
   destination: MapPoint | null
   trail: MapPoint[]
   onMapClick?: (point: MapPoint) => void
+  centerOnCurrentLocation?: boolean
 }
 
 const defaultCenter: MapPoint = { lat: 13.0827, lng: 80.2707 }
 
-export default function OsmMapView({ vehicle, destination, trail, onMapClick }: Props) {
+export default function OsmMapView({ vehicle, destination, trail, onMapClick, centerOnCurrentLocation = false }: Props) {
   const [hasPanned, setHasPanned] = useState(false)
   const [map, setMap] = useState<LeafletMap | null>(null)
+  const [currentLocation, setCurrentLocation] = useState<MapPoint | null>(null)
   const followVehicleRef = useRef(true)
   const hasPannedRef = useRef(false)
-  const initialCenter = vehicle ?? destination ?? defaultCenter
+  const vehicleRef = useRef(vehicle)
+  const destinationRef = useRef(destination)
+  const initialCenter = vehicle ?? destination ?? currentLocation ?? defaultCenter
 
   function stopFollowing() {
     followVehicleRef.current = false
     hasPannedRef.current = true
     setHasPanned(true)
   }
+
+  useEffect(() => {
+    vehicleRef.current = vehicle
+    destinationRef.current = destination
+  }, [vehicle, destination])
+
+  useEffect(() => {
+    if (!centerOnCurrentLocation || vehicle || destination || !navigator.geolocation) return
+    let active = true
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => {
+        if (!active || hasPannedRef.current || vehicleRef.current || destinationRef.current) return
+        setCurrentLocation({ lat: coords.latitude, lng: coords.longitude })
+      },
+      () => undefined,
+      { enableHighAccuracy: false, maximumAge: 60_000, timeout: 8_000 },
+    )
+    return () => { active = false }
+  }, [centerOnCurrentLocation, vehicle, destination])
 
   function recenter() {
     if (!vehicle || !map) return
@@ -40,7 +63,7 @@ export default function OsmMapView({ vehicle, destination, trail, onMapClick }: 
   return <div className="osm-map-host">
     <MapContainer center={initialCenter} zoom={vehicle || destination ? 15 : 11} zoomControl={false} keyboard={false} scrollWheelZoom className="leaflet-map live-fleet-map__canvas">
       {osmTileUrl && <TileLayer attribution={locationContent.map.attribution} url={osmTileUrl} />}
-      <LeafletMapEvents vehicle={vehicle} destination={destination} followVehicleRef={followVehicleRef} hasPannedRef={hasPannedRef} onUserPan={stopFollowing} onMapClick={onMapClick} onMapReady={setMap} />
+      <LeafletMapEvents vehicle={vehicle} destination={destination} currentLocation={currentLocation} followVehicleRef={followVehicleRef} hasPannedRef={hasPannedRef} onUserPan={stopFollowing} onMapClick={onMapClick} onMapReady={setMap} />
       {trail.length > 1 && <Polyline positions={trail.map((point) => [point.lat, point.lng] as [number, number])} pathOptions={{ color: '#f28b30', weight: 4, opacity: 0.75 }} />}
       {vehicle && <AnimatedLeafletVehicle vehicle={vehicle} trail={trail} />}
       {destination && <CircleMarker center={destination} radius={8} pathOptions={{ color: '#0d7770', fillColor: '#13a69a', fillOpacity: 0.9 }} />}
@@ -50,9 +73,10 @@ export default function OsmMapView({ vehicle, destination, trail, onMapClick }: 
   </div>
 }
 
-function LeafletMapEvents({ vehicle, destination, followVehicleRef, hasPannedRef, onUserPan, onMapClick, onMapReady }: {
+function LeafletMapEvents({ vehicle, destination, currentLocation, followVehicleRef, hasPannedRef, onUserPan, onMapClick, onMapReady }: {
   vehicle: MapPoint | null
   destination: MapPoint | null
+  currentLocation: MapPoint | null
   followVehicleRef: { current: boolean }
   hasPannedRef: { current: boolean }
   onUserPan: () => void
@@ -71,6 +95,7 @@ function LeafletMapEvents({ vehicle, destination, followVehicleRef, hasPannedRef
   })
   const previousVehicleRef = useRef<MapPoint | null>(null)
   const previousDestinationRef = useRef<MapPoint | null>(null)
+  const previousCurrentLocationRef = useRef<MapPoint | null>(null)
   const hasFitBoundsRef = useRef(false)
 
   useEffect(() => {
@@ -89,10 +114,13 @@ function LeafletMapEvents({ vehicle, destination, followVehicleRef, hasPannedRef
       map.panTo(vehicle)
     } else if (!vehicle && destination && !previousDestinationRef.current) {
       map.setView(destination, 15)
+    } else if (!vehicle && !destination && currentLocation && !previousCurrentLocationRef.current && !hasPannedRef.current) {
+      map.setView(currentLocation, 15)
     }
     previousVehicleRef.current = vehicle
     previousDestinationRef.current = destination
-  }, [map, vehicle, destination, followVehicleRef, hasPannedRef])
+    previousCurrentLocationRef.current = currentLocation
+  }, [map, vehicle, destination, currentLocation, followVehicleRef, hasPannedRef])
 
   return null
 }

@@ -13,6 +13,7 @@ type Props = {
   onMapClick?: (point: MapPoint) => void
   className?: string
   provider?: 'osm' | 'google'
+  centerOnCurrentLocation?: boolean
   resolver?: MapProviderResolver
 }
 
@@ -27,7 +28,7 @@ const defaultCenter: MapPoint = { lat: 13.0827, lng: 80.2707 }
 const emptyTrail: MapPoint[] = []
 const OsmMapView = lazy(() => import('./OsmMapView'))
 
-export function AppMap({ vehicle, destination = null, trail = emptyTrail, lastUpdated = null, onMapClick, className = '', provider = 'osm', resolver = mapProviderResolver }: Props) {
+export function AppMap({ vehicle, destination = null, trail = emptyTrail, lastUpdated = null, onMapClick, className = '', provider = 'osm', centerOnCurrentLocation = false, resolver = mapProviderResolver }: Props) {
   const googleAvailable = useSyncExternalStore(resolver.subscribe, resolver.getSnapshot, () => false)
   const useGoogleMaps = provider === 'google' && googleAvailable
 
@@ -35,7 +36,7 @@ export function AppMap({ vehicle, destination = null, trail = emptyTrail, lastUp
     {useGoogleMaps
       ? <GoogleMapView vehicle={vehicle} destination={destination} trail={trail} onMapClick={onMapClick} resolver={resolver} />
       : <Suspense fallback={<div className="booking-map-loading" role="status">Loading map…</div>}>
-          <OsmMapView vehicle={vehicle} destination={destination} trail={trail} onMapClick={onMapClick} />
+          <OsmMapView vehicle={vehicle} destination={destination} trail={trail} onMapClick={onMapClick} centerOnCurrentLocation={centerOnCurrentLocation} />
         </Suspense>}
     {provider === 'google' && useGoogleMaps && <button
       className="map-provider-switch"
@@ -63,6 +64,10 @@ function GoogleMapView({ vehicle, destination, trail, onMapClick, resolver }: Ma
   const destinationLongitude = destination?.lng
   const vehiclePoint = useMemo(() => vehicleLatitude === undefined || vehicleLongitude === undefined ? null : { lat: vehicleLatitude, lng: vehicleLongitude }, [vehicleLatitude, vehicleLongitude])
   const destinationPoint = useMemo(() => destinationLatitude === undefined || destinationLongitude === undefined ? null : { lat: destinationLatitude, lng: destinationLongitude }, [destinationLatitude, destinationLongitude])
+  const initialCameraRef = useRef({
+    center: vehiclePoint ?? destinationPoint ?? defaultCenter,
+    zoom: vehiclePoint || destinationPoint ? 15 : 11,
+  })
   const containerRef = useRef<HTMLDivElement>(null)
   const [map, setMap] = useState<google.maps.Map | null>(null)
   const [hasPanned, setHasPanned] = useState(false)
@@ -98,8 +103,8 @@ function GoogleMapView({ vehicle, destination, trail, onMapClick, resolver }: Ma
       }
       try {
         const instance = new mapsApi.Map(containerRef.current, {
-          center: defaultCenter,
-          zoom: 11,
+          center: initialCameraRef.current.center,
+          zoom: initialCameraRef.current.zoom,
           zoomControl: false,
           mapTypeControl: false,
           streetViewControl: false,
