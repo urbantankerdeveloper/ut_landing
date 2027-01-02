@@ -164,6 +164,26 @@ describe('quoteServices', () => {
     seed({ service_catalog: { data: [waterTanker] }, coupons: { data: { id: 'c1', discount_type: 'flat', discount_value: 100, valid_until: null } } })
     await expect(quoteServices([{ serviceId: 'water_tanker' }], 'save100', 'customer-1')).resolves.toMatchObject({ subtotalPaise: 250000, serviceFeePaise: 10000, gstPaise: 45000, gstRate: 0.18, discountPaise: 10000, totalPaise: 295000, couponId: 'c1' })
   })
+  it('caps percentage discounts at the configured maximum amount', async () => {
+    seed({
+      service_catalog: { data: [waterTanker] },
+      coupons: {
+        data: {
+          id: 'c1',
+          discount_type: 'percentage',
+          discount_value: 50,
+          max_discount_paise: 30000,
+          valid_until: null,
+        },
+      },
+    })
+    await expect(
+      quoteServices([{ serviceId: 'water_tanker' }], 'SAVE50'),
+    ).resolves.toMatchObject({
+      discountPaise: 30000,
+      totalPaise: 265000,
+    })
+  })
   it('charges no GST when the customer has an active subscription or membership', async () => {
     seed({ service_catalog: { data: [waterTanker] }, subscriptions: { data: { id: 's1' } } })
     await expect(quoteServices([{ serviceId: 'water_tanker' }], undefined, 'customer-1')).resolves.toMatchObject({ subtotalPaise: 250000, serviceFeePaise: 10000, gstPaise: 0, gstRate: 0, discountPaise: 0, totalPaise: 260000, couponId: undefined })

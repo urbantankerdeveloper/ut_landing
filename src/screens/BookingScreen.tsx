@@ -358,6 +358,7 @@ export default function BookingScreen() {
   const groupedServiceTasksEnabled = multiServiceUiEnabled || featureFlags.data?.multi_service_tasks_enabled === true
   const walletEnabled = featureFlags.data?.wallet_enabled === true
   const onlinePaymentEnabled = featureFlags.data?.online_payment_enabled === true
+  const codEnabled = featureFlags.data?.cod_enabled === true
   const servicesQuery = useCustomerServices()
   const razorpay = useRazorpayPayment()
   const [paymentFailure, setPaymentFailure] = useState<CheckoutError | null>(null)
@@ -409,15 +410,21 @@ export default function BookingScreen() {
   const details = { notes: getValues('notes') ?? '' }
   useEffect(() => {
     const flagsResolved = featureFlags.isSuccess || featureFlags.isError
-    if (featureFlags.isSuccess && !paymentMethod) {
-      setValue('paymentMethod', onlinePaymentEnabled ? 'gateway' : walletEnabled ? 'wallet' : 'cod')
-      return
+    const selectedMethodEnabled =
+      (paymentMethod === 'wallet' && walletEnabled)
+      || (paymentMethod === 'gateway' && onlinePaymentEnabled)
+      || (paymentMethod === 'cod' && codEnabled)
+    const fallbackMethod = onlinePaymentEnabled
+      ? 'gateway'
+      : walletEnabled
+        ? 'wallet'
+        : codEnabled
+          ? 'cod'
+          : undefined
+    if (flagsResolved && !selectedMethodEnabled && paymentMethod !== fallbackMethod) {
+      setValue('paymentMethod', fallbackMethod)
     }
-    if (flagsResolved && ((!walletEnabled && paymentMethod === 'wallet')
-      || (!onlinePaymentEnabled && paymentMethod === 'gateway'))) {
-      setValue('paymentMethod', 'cod')
-    }
-  }, [featureFlags.isError, featureFlags.isSuccess, onlinePaymentEnabled, paymentMethod, setValue, walletEnabled])
+  }, [codEnabled, featureFlags.isError, featureFlags.isSuccess, onlinePaymentEnabled, paymentMethod, setValue, walletEnabled])
   const couponCode = getValues('couponCode') ?? ''
   const guestName = getValues('guestName') ?? ''
   const [serviceEntries, setServiceEntries] = useState<BookingServiceEntry[]>(draft.serviceEntries ?? (draft.selectedServices ?? []).map((serviceId, index) => ({ id: `item-${index + 1}`, serviceId })))
@@ -1039,6 +1046,18 @@ export default function BookingScreen() {
       setIsSubmitting(false)
       return
     }
+    if (!featureFlags.isSuccess) {
+      setError(c.payment.methodsUnavailable)
+      setIsSubmitting(false)
+      return
+    }
+    if ((paymentMethod === 'wallet' && !walletEnabled)
+      || (paymentMethod === 'gateway' && !onlinePaymentEnabled)
+      || (paymentMethod === 'cod' && !codEnabled)) {
+      setError(c.errors.paymentMethodUnavailable)
+      setIsSubmitting(false)
+      return
+    }
     if (paymentMethod === 'gateway' && !onlinePaymentEnabled) {
       setError(c.payment.onlineUnavailable)
       setIsSubmitting(false)
@@ -1211,7 +1230,7 @@ export default function BookingScreen() {
   }
 
   async function payOnDeliveryInstead() {
-    if (!bookingId || !paymentBookingId) return
+    if (!codEnabled || !bookingId || !paymentBookingId) return
     setIsSubmitting(true)
     setError(null)
     try {
@@ -1371,9 +1390,12 @@ export default function BookingScreen() {
               <div className="booking-price-total"><span>{c.summary.totalPayableLabel}</span><b>{priceBreakdownPending ? '—' : c.payment.inr(total.toLocaleString('en-IN'))}</b></div>
             </div>
             <div className="payment-choice-list">
+              {featureFlags.isLoading && <p role="status">{c.payment.loadingMethods}</p>}
+              {featureFlags.isError && <div role="alert"><p>{c.payment.methodsUnavailable}</p><button className="button button-quiet" type="button" onClick={() => { void featureFlags.refetch() }}>{c.payment.retryMethods}</button></div>}
               {walletEnabled && <label className={paymentMethod === 'wallet' ? 'selected' : ''}><input type="radio" name="payment" checked={paymentMethod === 'wallet'} onChange={() => setValue('paymentMethod', 'wallet')} /><Wallet size={18} /><span><b>{c.payment.methods[0].title}</b><small>{c.payment.methods[0].detail}</small></span></label>}
               {onlinePaymentEnabled && <label className={paymentMethod === 'gateway' ? 'selected' : ''}><input type="radio" name="payment" checked={paymentMethod === 'gateway'} onChange={() => setValue('paymentMethod', 'gateway')} /><CreditCard size={18} /><span><b>{c.payment.methods[1].title}</b><small>{c.payment.methods[1].detail}</small></span></label>}
-              <label className={paymentMethod === 'cod' ? 'selected' : ''}><input type="radio" name="payment" checked={paymentMethod === 'cod'} onChange={() => setValue('paymentMethod', 'cod')} /><Banknote size={18} /><span><b>{c.payment.methods[2].title}</b><small>{c.payment.methods[2].detail}</small></span></label>
+              {codEnabled && <label className={paymentMethod === 'cod' ? 'selected' : ''}><input type="radio" name="payment" checked={paymentMethod === 'cod'} onChange={() => setValue('paymentMethod', 'cod')} /><Banknote size={18} /><span><b>{c.payment.methods[2].title}</b><small>{c.payment.methods[2].detail}</small></span></label>}
+              {featureFlags.isSuccess && !walletEnabled && !onlinePaymentEnabled && !codEnabled && <p role="alert">{c.payment.noMethodsAvailable}</p>}
               {paymentFailure ? <div className="payment-recovery" role="alert">
                 <p>{paymentFailureMessage}</p>
                 <div className="action-row">
@@ -1381,10 +1403,10 @@ export default function BookingScreen() {
                     ? <button className="button button-primary" type="button" disabled={isSubmitting} onClick={() => void retryVerification()}>{c.payment.retryConfirmation}</button>
                     : <>
                         <button className="button button-primary" type="button" disabled={isSubmitting} onClick={() => { setPaymentFailure(null); void confirmBooking() }}>{c.payment.tryAgain}</button>
-                        <button className="button button-quiet" type="button" disabled={isSubmitting} onClick={() => void payOnDeliveryInstead()}>{c.payment.payOnDelivery}</button>
+                        {codEnabled && <button className="button button-quiet" type="button" disabled={isSubmitting} onClick={() => void payOnDeliveryInstead()}>{c.payment.payOnDelivery}</button>}
                       </>}
                 </div>
-              </div> : !stepperForms && <button className="button button-primary button-large" disabled={isSubmitting || priceBreakdownPending || !reviewConsent || !paymentMethod} onClick={() => void confirmBooking()}>{isSubmitting ? c.payment.processing : c.payment.confirmBooking(total.toLocaleString('en-IN'))} <Check size={16} /></button>}
+              </div> : <button className="button button-primary button-large" disabled={isSubmitting || gstRate === undefined || !featureFlags.isSuccess || !paymentMethod} onClick={() => void confirmBooking()}>{isSubmitting ? c.payment.processing : c.payment.confirmBooking(total.toLocaleString('en-IN'))} <Check size={16} /></button>}
             </div>
           </>}
           {error && <p className="login-error" role="alert">{error}</p>}

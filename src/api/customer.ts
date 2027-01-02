@@ -14,10 +14,10 @@ export type CustomerMembership = { id: string; plan_id: string; status: 'request
 export type CustomerInvoice = { id?: string; number: string; date: string; customer: string; service: string; location: string; amount: number; status: string }
 export type SupportRequest = { id: string; subject: string; message: string; response?: string; status: 'open' | 'in-progress' | 'resolved'; createdAt: string; updatedAt?: string }
 export type CustomerUsage = { deliveries: number; totalSpend: number; averageAmount: number }
-export type CustomerProfile = { name: string; email: string; phone: string; phoneVerified?: boolean }
+export type CustomerProfile = { name: string; email: string; phone: string; phoneVerified?: boolean; whatsappTrackingOptIn?: boolean }
 export type CustomerProfileUpdate = Pick<CustomerProfile, 'name' | 'email'> & { phone?: string; phoneVerificationChallengeId?: string; emailVerificationChallengeId?: string }
 export type TrackingLocationSource = 'live' | 'registered'
-export type TrackingSnapshot = { orderId: string; status: string; latitude?: number; longitude?: number; customerLatitude?: number; customerLongitude?: number; eta?: string; vehicle?: string; driver?: string; otpRequired?: boolean; recorded_at?: string; recordedAt?: string; trackingAvailable?: boolean; locationSource?: TrackingLocationSource }
+export type TrackingSnapshot = { orderId: string; status: string; driverAssigned?: boolean; latitude?: number; longitude?: number; customerLatitude?: number; customerLongitude?: number; eta?: string; vehicle?: string; driver?: string; driverPhone?: string; otpRequired?: boolean; recorded_at?: string; recordedAt?: string; trackingAvailable?: boolean; locationSource?: TrackingLocationSource }
 export type PaymentOrder = { id: string; amount: number; currency: string; keyId?: string }
 export type PaymentVerification = { verified: boolean; orderId: string }
 export type CreateBookingResult = { id: string; reference?: string; order_group_reference?: string; order_group_size?: number; tasks?: Record<string, unknown>[]; quoted_amount_paise?: number; quote?: { totalPaise: number } }
@@ -43,19 +43,6 @@ export type CustomerOffer = { id: string; code: string; title: string; discount_
 export type CustomerPricing = { gstPercentage: number; gstRate: number; serviceFeePaise: number; gstWaived?: boolean; testPricingPerServicePaise?: number | null }
 export type CustomerService = { code: string; name: string; description?: string; base_price_paise: number; is_active: boolean; min_quantity?: number; max_quantity?: number; unit?: string; service_type?: { min_quantity?: number; max_quantity?: number; unit?: string }; config?: { capacityOptions?: string[]; detailOptions?: string[]; waterTypeOptions?: string[]; tankerCountOptions?: string[]; optionSurchargesPaise?: Record<string, Record<string, number>> } }
 export type CustomerPhoneVerification = { phone: string; verified: boolean; phoneVerified?: boolean; challengeId?: string | null; required?: boolean }
-export type PublicTracking = {
-  bookingReference: string
-  status: string
-  serviceName?: string
-  expectedDelivery?: string | null
-  vehicle?: string | null
-  driver?: string | null
-  lastLocation?: { latitude: number; longitude: number; accuracy?: number | null; recordedAt?: string | null; source?: TrackingLocationSource } | null
-  events: { status: string; note?: string | null; createdAt: string }[]
-  trackingAvailable: boolean
-}
-export type PublicTrackingOtpChallenge = { challengeId: string; expiresInSeconds: number; message: string }
-export type PublicTrackingResult = PublicTracking & { accessToken: string; expiresAt: string }
 const bookingStatusMap: Record<string, string> = { pending_vendor: 'pending_vendor', vendor_assigned: 'vendor_assigned', accepted: 'accepted', en_route: 'en_route', arrived: 'arrived', delivered: 'delivered', cancelled: 'cancelled' }
 function normalizeBooking(item: Record<string, unknown>): CustomerBooking {
   const orderItems = Array.isArray(item.items)
@@ -254,10 +241,6 @@ export const customerApi = {
   requestMultiServiceDeliveryOtp: (orderId: string, fulfilmentId: string) => apiFetch<{ fulfilmentId: string; expiresAt: string; message: string }>(`/customer/orders/${orderId}/fulfilments/${fulfilmentId}/delivery-otp`, { method: 'POST' }),
   rateMultiServiceFulfilment: (fulfilmentId: string, rating: number, review?: string) => apiFetch<unknown>(`/customer/multi-service-fulfilments/${fulfilmentId}/ratings`, { method: 'POST', body: JSON.stringify({ rating, review }) }),
   tracking: (orderId: string) => apiFetch<TrackingSnapshot>(`/customer/orders/${orderId}/tracking`),
-  publicTracking: (token: string, signal?: AbortSignal) => apiFetch<PublicTracking>(`/public/tracking/${encodeURIComponent(token)}`, { silent: true, signal }),
-  requestPublicTrackingOtp: (payload: { reference: string; phone: string }) => apiFetch<PublicTrackingOtpChallenge>('/public/tracking/request-otp', { method: 'POST', body: JSON.stringify(payload) }),
-  verifyPublicTrackingOtp: (payload: { reference: string; phone: string; challengeId: string; otp: string }) => apiFetch<PublicTrackingResult>('/public/tracking/verify-otp', { method: 'POST', body: JSON.stringify(payload) }),
-  publicTrackingDetails: (payload: { reference: string; accessToken: string }) => apiFetch<PublicTracking>('/public/tracking/details', { method: 'POST', body: JSON.stringify(payload) }),
   requestDeliveryOtp: (orderId: string) => apiFetch<{ otp: string; expiresAt: string; smsSent: boolean }>(`/customer/orders/${orderId}/delivery-otp`, { method: 'POST' }),
   rescheduleBooking: (orderId: string, scheduledFor: string) => apiFetch<CustomerBooking>(`/customer/orders/${orderId}/reschedule`, { method: 'PATCH', body: JSON.stringify({ scheduledFor }) }),
   cancelBooking: (orderId: string) => apiFetch<CustomerBooking>(`/customer/orders/${orderId}/status`, { method: 'PATCH', successMessage: feedbackContent.success.cancelled, body: JSON.stringify({ status: 'cancelled' }) }),
@@ -280,6 +263,7 @@ export const customerApi = {
   createServiceEnquiry: (payload: CreateServiceEnquiryPayload) => apiFetch<CreateServiceEnquiryResult>('/service-enquiries', { method: 'POST', silent: true, body: JSON.stringify(payload) }),
   profile: (signal?: AbortSignal) => apiFetch<CustomerProfile>('/customer/profile', { signal }),
   updateProfile: (payload: CustomerProfileUpdate) => apiFetch<CustomerProfile>('/customer/profile', { method: 'PATCH', body: JSON.stringify(payload) }),
+  updateTrackingMessageConsent: (whatsappTrackingOptIn: boolean) => apiFetch<{ whatsappTrackingOptIn: boolean }>('/customer/profile/tracking-message-consent', { method: 'PATCH', body: JSON.stringify({ whatsappTrackingOptIn }) }),
   wallet: () => apiFetch<WalletTransaction[]>('/customer/wallet'),
   topUpWallet: (amount: number) => apiFetch<WalletTransaction>('/customer/wallet/top-up', { method: 'POST', body: JSON.stringify({ amount }) }),
   createWalletTopUpOrder: (amount: number) => apiFetch<PaymentOrder>('/customer/wallet/top-up/order', { method: 'POST', body: JSON.stringify({ amount }) }),

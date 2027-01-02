@@ -4,7 +4,6 @@ import request from 'supertest'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { config } from '../config.js'
 import { notifyCustomerOfBooking, notifyCustomerOfBookingStatus } from '../services/bookingNotifications.js'
-import { getOrCreateTrackingToken } from '../services/trackingTokens.js'
 
 const state = vi.hoisted(() => ({
   results: new Map<string, unknown[]>(),
@@ -43,6 +42,7 @@ vi.mock('../middleware/auth.js', () => ({
   },
   requireRole: (role: string) => (request: { profile?: { role?: string } }, response: { status: (code: number) => { json: (body: unknown) => void } }, next: () => void) =>
     request.profile?.role === role ? next() : response.status(403).json({ error: 'Insufficient permissions' }),
+  requireAdminScope: () => (_request: unknown, _response: unknown, next: () => void) => next(),
 }))
 vi.mock('express-rate-limit', () => ({
   default: () => (_request: unknown, _response: unknown, next: () => void) => next(),
@@ -56,7 +56,6 @@ vi.mock('../services/bookingNotifications.js', () => ({
   notifyCustomerOfBookingStatus: vi.fn(async () => ({ queued: true })),
   notifyCustomerOfBookingWhatsApp: vi.fn(async () => ({ queued: true })),
 }))
-vi.mock('../services/trackingTokens.js', () => ({ getOrCreateTrackingToken: vi.fn(async () => ({ token: 'a'.repeat(43) })) }))
 
 import { logger } from '../lib/logger.js'
 import adminRouter from './adminExtended.js'
@@ -139,12 +138,25 @@ describe('wallet top-up amount security', () => {
   })
 })
 
+describe('customer wallet feature flag', () => {
+  it('rejects wallet access while the wallet flag is disabled', async () => {
+    config.featureFlags.wallet_enabled = false
+
+    const response = await request(buildApp()).get('/api/customer/wallet')
+
+    expect(response.status).toBe(403)
+    expect(response.body.error).toBe('Wallet is currently disabled.')
+    expect(state.calls).toEqual([])
+  })
+})
+
 beforeEach(() => {
   state.results.clear()
   state.calls.length = 0
   config.PHONE_VERIFY_DIALOG_ENABLED = false
   config.PHONE_VERIFY_REQUIRED_AFTER = undefined
   config.featureFlags.online_payment_enabled = true
+  config.featureFlags.cod_enabled = true
   config.featureFlags.vendor_earnings_realtime_enabled = true
   vi.stubEnv('RAZORPAY_WEBHOOK_SECRET', WEBHOOK_SECRET)
   vi.stubEnv('RAZORPAY_KEY_ID', 'rzp_test_key')
@@ -152,7 +164,6 @@ beforeEach(() => {
   vi.mocked(logger.warn).mockClear()
   vi.mocked(logger.error).mockClear()
   vi.mocked(notifyCustomerOfBooking).mockClear()
-  vi.mocked(getOrCreateTrackingToken).mockClear()
 })
 
 afterEach(() => {
@@ -183,7 +194,7 @@ describe('razorpay webhook payment details', () => {
       captured_at: '2023-11-14T22:13:20.000Z',
     })
     expect(payload?.raw_webhook).toEqual(capturedEvent)
-    expect(notifyCustomerOfBooking).toHaveBeenCalledWith('+919123456789', 'booking-1', 'UT-100')
+    expect(notifyCustomerOfBooking).toHaveBeenCalledWith('booking-1', 'UT-100')
   })
 
   it('refunds a capture that lands after the customer switched to cash', async () => {
@@ -387,30 +398,38 @@ describe('switch gateway booking to cash on delivery', () => {
     expect(response.body).toEqual({ id: 'booking-1', paymentMethod: 'cod' })
     expect(updatePayloads('bookings')[0]).toMatchObject({ payment_method: 'cod' })
     expect(state.calls.find((call) => call.table === 'payments' && call.method === 'insert')?.args[0]).toMatchObject({ booking_id: 'booking-1', provider: 'cash_on_delivery', amount_paise: 50000 })
-    expect(notifyCustomerOfBooking).toHaveBeenCalledWith('+919123456789', 'booking-1', 'UT-100')
+    expect(notifyCustomerOfBooking).toHaveBeenCalledWith('booking-1', 'UT-100')
     expect(notifyCustomerOfBookingStatus).toHaveBeenCalledWith('booking-1', 'payment_cod')
     expect(notifyCustomerOfBookingStatus).toHaveBeenCalledTimes(1)
   })
 
+  it('rejects switching to COD when the COD flag is disabled', async () => {
+    config.featureFlags.cod_enabled = false
+
+    const response = await request(buildApp()).post('/api/customer/orders/booking-1/payment-method').send({ paymentMethod: 'cod' })
+
+    expect(response.status).toBe(403)
+    expect(response.body.error).toContain('Cash on delivery is currently disabled')
+    expect(state.calls).toEqual([])
+  })
+
   describe('customer tracking link', () => {
     it('returns the stable link for COD bookings', async () => {
-      setResults('bookings', { data: { id: 'booking-1', payment_method: 'cod' }, error: null })
+      setResults('bookings', { data: { id: 'booking-1', payment_method: 'cod', status: 'accepted', driver_id: 'driver-1' }, error: null })
 
       const response = await request(buildApp()).get('/api/customer/orders/booking-1/tracking-link')
 
       expect(response.status).toBe(200)
-      expect(response.body.trackingUrl).toMatch(/\/track\/a{43}$/)
-      expect(getOrCreateTrackingToken).toHaveBeenCalledWith('booking-1')
+      expect(response.body.trackingUrl).toMatch(/\/track\/booking-1$/)
     })
 
     it('does not expose a link before gateway payment is confirmed', async () => {
-      setResults('bookings', { data: { id: 'booking-1', payment_method: 'gateway' }, error: null })
+      setResults('bookings', { data: { id: 'booking-1', payment_method: 'gateway', status: 'accepted', driver_id: 'driver-1' }, error: null })
       setResults('payments', { data: { status: 'pending' }, error: null })
 
       const response = await request(buildApp()).get('/api/customer/orders/booking-1/tracking-link')
 
       expect(response.status).toBe(409)
-      expect(getOrCreateTrackingToken).not.toHaveBeenCalled()
     })
   })
 

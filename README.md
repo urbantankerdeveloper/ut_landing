@@ -28,6 +28,26 @@ List every supplied HTML page URL with:
 npm run reference:list
 ```
 
+## Test-only role logins
+
+For local UI testing only, set `VITE_TEST_LOGIN_ENABLED=true` in the ignored
+root `.env.local` file and run `npm run dev`. These accounts create mock
+browser sessions with sample workspace data; they do not create server users,
+issue API tokens, or access the live API. The test login is compiled out of
+production builds and remains disabled unless explicitly enabled in Vite
+development mode.
+
+| Role | Login | Password | App |
+| --- | --- | --- | --- |
+| Admin | `admin@urbantanker.in` | `AdminTestOnly123!` | Web portal |
+| Vendor | `vendor@urbantanker.in` | `VendorTestOnly123!` | Web portal and Flutter app |
+| Driver | `partner@urbantanker.in` | `DriverTestOnly123!` | Flutter app |
+
+The web portal has no Driver workspace, and the Flutter app has no Admin
+workspace. Flutter mock logins require a debug run with
+`flutter run --dart-define=MOCK_AUTH=true`; release builds always disable mock
+authentication. Flutter mock sessions also cannot use the API.
+
 The reference server intentionally fails when port `4174` is occupied instead of switching ports silently.
 
 ## Local production frontend with API
@@ -63,7 +83,8 @@ The frontend is served by Hostinger from `public_html`, and the backend API is a
 **Frontend (Hostinger, `public_html`)**
 
 - Build with `npm ci` then `npm run build` (also available as `npm run build:hostinger`). Upload the contents of `dist/` to `public_html`, including the generated `.htaccess`.
-- `.htaccess` (from `public/`) provides the single-page-app fallback for paths such as `/track/<token>`, security headers, and the Content-Security-Policy. Its `connect-src` API and WebSocket origins are generated from `VITE_API_BASE_URL`.
+- `.htaccess` (from `public/`) provides the single-page-app fallback for paths such as `/track/<booking-uuid>` (sign-in required), security headers, and the Content-Security-Policy. Its `connect-src` API and WebSocket origins are generated from `VITE_API_BASE_URL`.
+- Set `VITE_OSM_TILE_URL` to the selected production tile provider before building. Add that provider's tile host to the `img-src` allowlist in `public/.htaccess`; the public OSM tile server is only a development fallback.
 - `.env.production` sets `VITE_API_BASE_URL=https://api.urbantanker.in`. The web app derives both its `/api` HTTP base and Socket.IO origin from this value. Rebuild after changing it.
 - To roll the web app back to Render, set `VITE_API_BASE_URL=https://urban-tanker-backend.onrender.com` and rebuild.
 - The `public_html/` folder in the repository is the legacy design reference site. It is not part of the React build and is kept for later verification.

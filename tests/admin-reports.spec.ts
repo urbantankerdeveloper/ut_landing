@@ -17,6 +17,7 @@ const flags = {
   address_geocoding_enabled: false,
   invoice_generation_enabled: false,
   wallet_enabled: false,
+  cod_enabled: false,
 }
 
 test('admin vendor reports export the filtered result as CSV, Excel, and PDF', async ({ page }) => {

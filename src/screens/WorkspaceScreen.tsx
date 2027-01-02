@@ -44,14 +44,33 @@ const roleData: Record<WorkspaceRole, RoleData> = {
   vendor: { caption: w.roles.vendor.caption, title: w.roles.vendor.title, description: w.roles.vendor.description, nav: [{ label: w.nav.vendor.overview, icon: LayoutDashboard, key: 'overview' }, { label: w.nav.vendor.orders, icon: ClipboardList, key: 'orders' }, { label: w.nav.vendor.services, icon: Gauge, key: 'services' }, { label: w.nav.vendor.location, icon: MapPin, key: 'location' }, { label: w.nav.vendor.vehicles, icon: Truck, key: 'vehicles' }, { label: w.nav.vendor.drivers, icon: Users, key: 'drivers' }, { label: w.nav.vendor.documents, icon: FileText, key: 'documents' }, { label: w.nav.vendor.attendance, icon: CalendarCheck, key: 'attendance' }, { label: w.nav.vendor.earnings, icon: CircleDollarSign, key: 'earnings' }, { label: w.nav.vendor.complaints, icon: Bell, key: 'complaints' }, { label: w.nav.vendor.notifications, icon: Bell, key: 'notifications' }], metrics: [] },
   admin: { caption: w.roles.admin.caption, title: w.roles.admin.title, description: w.roles.admin.description, nav: [{ label: w.nav.admin.overview, icon: LayoutDashboard, key: 'overview' }, { label: w.nav.admin.live, icon: MapPin, key: 'live' }, { label: w.nav.admin.bookings, icon: ClipboardList, key: 'bookings' }, { label: w.nav.admin.notifications, icon: Bell, key: 'notifications' }, { label: w.nav.admin.reports, icon: FileText, key: 'reports' }, { label: w.nav.admin.analytics, icon: BarChart3, key: 'analytics' }, { label: w.nav.admin.adminUsers, icon: ShieldCheck, key: 'admin-users' }, { label: w.nav.admin.customers, icon: Users, key: 'customers' }, { label: w.nav.admin.drivers, icon: UserRound, key: 'drivers' }, { label: w.nav.admin.fleet, icon: Truck, key: 'fleet' }, { label: w.nav.admin.vendors, icon: Users, key: 'vendors' }, { label: w.nav.admin.services, icon: Settings2, key: 'services' }, { label: w.nav.admin.pricing, icon: CircleDollarSign, key: 'pricing' }, { label: w.nav.admin.finance, icon: Wallet, key: 'finance' }, { label: w.nav.admin.complaints, icon: Bell, key: 'complaints' }, { label: w.nav.admin.alerts, icon: Bell, key: 'alerts' }, { label: w.nav.admin.coupons, icon: Tag, key: 'coupons' }, { label: w.nav.admin.whatsappTemplates, icon: MessageSquare, key: 'whatsapp-templates' }, { label: w.nav.admin.smsTemplates, icon: MessageSquare, key: 'sms-templates' }, { label: w.nav.admin.emailTemplates, icon: MessageSquare, key: 'email-templates' }, { label: w.nav.admin.systemHealth, icon: Settings2, key: 'system-health' }], metrics: [] },
   dispatcher: { caption: w.roles.dispatcher.caption, title: w.roles.dispatcher.title, description: w.roles.dispatcher.description, nav: [{ label: w.nav.dispatcher.overview, icon: LayoutDashboard, key: 'overview' }, { label: w.nav.dispatcher.live, icon: MapPin, key: 'live' }, { label: w.nav.dispatcher.bookings, icon: ClipboardList, key: 'bookings' }, { label: w.nav.dispatcher.reports, icon: FileText, key: 'reports' }, { label: w.nav.dispatcher.alerts, icon: Bell, key: 'alerts' }], metrics: [] },
-  super_admin: { caption: w.roles.admin.caption, title: w.roles.admin.title, description: w.roles.admin.description, nav: [{ label: w.nav.admin.overview, icon: LayoutDashboard, key: 'overview' }, { label: w.nav.admin.live, icon: MapPin, key: 'live' }, { label: w.nav.admin.bookings, icon: ClipboardList, key: 'bookings' }, { label: w.nav.admin.notifications, icon: Bell, key: 'notifications' }, { label: w.nav.admin.reports, icon: FileText, key: 'reports' }, { label: w.nav.admin.analytics, icon: BarChart3, key: 'analytics' }, { label: w.nav.admin.adminUsers, icon: ShieldCheck, key: 'admin-users' }, { label: w.nav.admin.customers, icon: Users, key: 'customers' }, { label: w.nav.admin.drivers, icon: UserRound, key: 'drivers' }, { label: w.nav.admin.fleet, icon: Truck, key: 'fleet' }, { label: w.nav.admin.vendors, icon: Users, key: 'vendors' }, { label: w.nav.admin.services, icon: Settings2, key: 'services' }, { label: w.nav.admin.pricing, icon: CircleDollarSign, key: 'pricing' }, { label: w.nav.admin.finance, icon: Wallet, key: 'finance' }, { label: w.nav.admin.complaints, icon: Bell, key: 'complaints' }, { label: w.nav.admin.alerts, icon: Bell, key: 'alerts' }, { label: w.nav.admin.coupons, icon: Tag, key: 'coupons' }, { label: w.nav.admin.systemHealth, icon: Settings2, key: 'system-health' }], metrics: [] },
-  ops: { caption: w.roles.admin.caption, title: w.roles.admin.title, description: w.roles.admin.description, nav: [{ label: w.nav.admin.overview, icon: LayoutDashboard, key: 'overview' }, { label: w.nav.admin.live, icon: MapPin, key: 'live' }, { label: w.nav.admin.bookings, icon: ClipboardList, key: 'bookings' }, { label: w.nav.admin.vendors, icon: Users, key: 'vendors' }, { label: w.nav.admin.fleet, icon: Truck, key: 'fleet' }, { label: w.nav.admin.customers, icon: Users, key: 'customers' }, { label: w.nav.admin.reports, icon: FileText, key: 'reports' }], metrics: [] },
-  finance: { caption: w.roles.admin.caption, title: w.roles.admin.title, description: w.roles.admin.description, nav: [{ label: w.nav.admin.overview, icon: LayoutDashboard, key: 'overview' }, { label: w.nav.admin.finance, icon: Wallet, key: 'finance' }, { label: w.nav.admin.reports, icon: FileText, key: 'reports' }, { label: w.nav.admin.bookings, icon: ClipboardList, key: 'bookings' }], metrics: [] },
+  deliveryPartner: { caption: 'DELIVERY PARTNER', title: 'Delivery Partner', description: 'Your delivery partner workspace is coming soon.', nav: [], metrics: [] },
 }
 
 export default function WorkspaceScreen() {
   const { activeRole } = useAppNavigation()
-  const { pathname } = useLocation()
+  const user = useAuthStore((state) => state.user)
+  if (activeRole === 'deliveryPartner' || (activeRole === 'admin' && !user?.adminRole)) {
+    return <BasicWorkspace role={activeRole} name={user?.name ?? 'Account'} />
+  }
+  return <OperationalWorkspaceScreen />
+}
+
+function BasicWorkspace({ role, name }: { role: 'deliveryPartner' | 'admin'; name: string }) {
+  const { navigate } = useAppNavigation()
+  const signOut = useAuthStore((state) => state.signOut)
+  const title = role === 'admin' ? 'Admin access is not enabled' : 'Delivery Partner workspace'
+  const description = role === 'admin'
+    ? 'Your account is ready, but it does not have administrative privileges. Contact an existing administrator if you need access.'
+    : 'Your account is ready. Delivery tools will be available here soon.'
+  return <main className="limited-workspace">
+    <header className="limited-workspace-header"><img src="/urban-tanker-wordmark-white.webp" width={190} height={30} alt="Urban Tanker" /><span>{name}</span><button className="button button-quiet" onClick={() => { signOut(); navigate('home', { replace: true }) }}>Log out</button></header>
+    <section className="limited-workspace-card"><p className="eyebrow">{role === 'admin' ? 'ADMIN ACCOUNT' : 'DELIVERY PARTNER'}</p><h1>{title}</h1><p>{description}</p><button className="button button-primary" onClick={() => navigate('home')}>Back to Urban Tanker</button></section>
+  </main>
+}
+
+function OperationalWorkspaceScreen() {
+  const { activeRole } = useAppNavigation()
   const { navigate } = useAppNavigation()
   const isAdminConsole = activeRole === 'admin' || activeRole === 'super_admin' || activeRole === 'ops' || activeRole === 'finance'
   const isFullAdminRole = activeRole === 'admin' || activeRole === 'super_admin'

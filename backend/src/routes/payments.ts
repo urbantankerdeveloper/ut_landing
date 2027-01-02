@@ -2,7 +2,7 @@ import { databaseFailure } from '../lib/httpErrors.js'
 import { Router, type Response } from 'express'
 import crypto from 'node:crypto'
 import { z } from 'zod'
-import { requireAuth, requireRole } from '../middleware/auth.js'
+import { requireAdminScope, requireAuth, requireRole } from '../middleware/auth.js'
 import { supabase } from '../supabase.js'
 import { logger } from '../lib/logger.js'
 import { refundAmountInPaise, signaturesMatch } from '../services/paymentSecurity.js'
@@ -97,7 +97,7 @@ router.post('/razorpay/order', requireAuth, async (request, response) => {
     .safeParse(request.body)
   const keys = razorpay()
   if (!parsed.success) return response.status(400).json({ error: 'Invalid payment order' })
-  if (!config.featureFlags.online_payment_enabled) return response.status(503).json({ error: 'Online payments are currently unavailable. Please choose cash on delivery.' })
+  if (!config.featureFlags.online_payment_enabled) return response.status(503).json({ error: 'Online payments are currently unavailable. Please choose another available payment method.' })
   if (parsed.data.checkoutId) return checkoutPaymentOrder(response, request.authUser!.id, parsed.data.checkoutId, keys)
   const bookingId = parsed.data.bookingId
   if (!bookingId) return response.status(400).json({ error: 'Invalid payment order' })
@@ -163,7 +163,7 @@ router.post('/razorpay/verify', requireAuth, async (request, response) => {
   if (bookingError || !booking) return response.status(403).json({ error: 'Payment is not owned by this customer' })
   // A webhook may have settled this payment first; a repeated verify for the same payment should still succeed.
   if (payment.status === 'paid' && payment.provider_payment_id === parsed.data.paymentId) {
-    await notifyCustomerOfBooking(booking.customer_phone_e164, booking.id, booking.reference)
+    await notifyCustomerOfBooking(booking.id, booking.reference)
     try {
       await createInvoiceIfEligible(payment.booking_id)
     } catch (error) {
@@ -182,7 +182,7 @@ router.post('/razorpay/verify', requireAuth, async (request, response) => {
   const { data: settled, error } = await supabase.from('payments').update({ provider_payment_id: parsed.data.paymentId, status: 'paid', ...details, updated_at: new Date().toISOString() }).eq('id', payment.id).in('status', ['pending', 'failed']).select('id').maybeSingle()
   if (error) return databaseFailure(response, 'payments.verify_failed', error, 400)
   if (!settled) return response.status(409).json({ error: 'This payment has already been processed.' })
-  await notifyCustomerOfBooking(booking.customer_phone_e164, booking.id, booking.reference)
+  await notifyCustomerOfBooking(booking.id, booking.reference)
   await notifyPaidOnlineAfterCodSwitch(payment.booking_id)
   try {
     await createInvoiceIfEligible(payment.booking_id)
@@ -278,7 +278,7 @@ router.post('/razorpay/webhook', async (request, response) => {
     if (!updated?.length) logger.warn('payment.webhook_no_matching_row', { providerOrderId: paymentEntity.order_id, status })
     else {
       if (status === 'paid') {
-        if (booking) await notifyCustomerOfBooking(booking.customer_phone_e164, booking.id, booking.reference ?? booking.id)
+        if (booking) await notifyCustomerOfBooking(booking.id, booking.reference ?? booking.id)
         await notifyPaidOnlineAfterCodSwitch(payment.booking_id)
         try {
           await createInvoiceIfEligible(payment.booking_id)
@@ -298,7 +298,7 @@ router.post('/razorpay/webhook', async (request, response) => {
   }
   response.status(202).json({ accepted: true })
 })
-router.post('/payments/:id/refund', requireAuth, requireRole('admin'), async (request, response) => {
+router.post('/payments/:id/refund', requireAuth, requireRole('admin'), requireAdminScope('finance'), async (request, response) => {
   const parsed = z.object({ amount: z.number().positive().optional() }).safeParse(request.body)
   const keys = razorpay()
   if (!parsed.success) return response.status(400).json({ error: 'Invalid refund' })
@@ -328,7 +328,23 @@ router.post('/payments/:id/refund', requireAuth, requireRole('admin'), async (re
     await releaseClaim()
     return response.status(502).json({ error: 'Payment provider refund failed' })
   }
-  const { data, error } = await supabase.from('payments').update({ status: refundedAfter >= payment.amount_paise ? 'refunded' : 'paid', updated_at: new Date().toISOString() }).eq('id', payment.id).eq('refunded_paise', refundedAfter).select().single()
+  const providerBody = await providerResponse.text()
+  let providerRefundId: string | null = null
+  try {
+    const refund = JSON.parse(providerBody) as { id?: unknown }
+    if (typeof refund.id === 'string') providerRefundId = refund.id
+  } catch {
+    providerRefundId = null
+  }
+  const refundReference = providerRefundId ?? `refund-${payment.id}-${refundedAfter}`
+  const { data, error } = await supabase.rpc('record_admin_refund_event', {
+    p_payment_id: payment.id,
+    p_actor_id: request.authUser!.id,
+    p_refunded_after: refundedAfter,
+    p_refund_amount: refundAmount,
+    p_provider_refund_id: providerRefundId,
+    p_reference: refundReference,
+  })
   if (error) return databaseFailure(response, 'payments.refund_status_failed', error, 500, 'The refund was sent but the payment record could not be updated. Contact support.')
   try {
     await syncInvoicePaymentStatus(data.booking_id, data.status, Number(data.refunded_paise ?? 0))

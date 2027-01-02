@@ -4,14 +4,12 @@ import { supabase } from '../supabase.js'
 import { notifyCustomer } from './customerNotifications.js'
 import { bookingStatusEmailTemplates, sendTemplateEmail, type EmailTemplateKey } from './emailTemplates.js'
 import { sendTemplateWhatsApp, type SmsTemplateKey } from './whatsapp.js'
-import { getOrCreateTrackingToken } from './trackingTokens.js'
 
 type AssignedBooking = {
   id: string
   reference?: string | null
   order_group_reference?: string | null
   customer_id: string
-  customer_phone_e164?: string | null
   latitude?: number | null
   longitude?: number | null
   vehicle_id?: string | null
@@ -37,13 +35,14 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : 'Unknown error'
 }
 
-async function loadCustomerEmail(customerId: string | null | undefined, bookingEmail?: string | null) {
+async function loadCustomerEmail(customerId: string | null | undefined) {
   if (!customerId) return null
   const { data, error } = await supabase.auth.admin.getUserById(customerId)
   if (error) throw new Error(`Customer email lookup failed: ${error.message}`)
-  const accountEmail = data.user?.email?.trim()
-  if (accountEmail && !accountEmail.toLowerCase().endsWith('@guest.urbantanker.local')) return accountEmail
-  return bookingEmail?.trim() || null
+  const accountEmail = data.user?.email?.trim() ?? ''
+  return accountEmail && !/@(?:guest|phone)\.urbantanker\.local$/i.test(accountEmail)
+    ? accountEmail
+    : null
 }
 
 async function notifyCustomerEmail(
@@ -52,10 +51,9 @@ async function notifyCustomerEmail(
   template: EmailTemplateKey,
   vars: Record<string, string>,
   event: string,
-  bookingEmail?: string | null,
 ) {
   try {
-    const email = await loadCustomerEmail(customerId, bookingEmail)
+    const email = await loadCustomerEmail(customerId)
     if (!email) return { queued: false, reason: 'No customer email' }
     const result = await sendTemplateEmail(template, email, vars)
     if (!result.queued) logger.warn('booking.email_not_queued', {
@@ -77,7 +75,7 @@ async function notifyCustomerEmail(
 async function loadBookingContact(bookingId: string) {
   const { data: booking, error } = await supabase
     .from('bookings')
-    .select('id,reference,customer_id,customer_email,customer_phone_e164,order_group_id,order_group_reference')
+    .select('id,reference,customer_id,order_group_id,order_group_reference')
     .eq('id', bookingId)
     .maybeSingle()
   if (error) throw new Error(`Booking contact lookup failed: ${error.message}`)
@@ -96,9 +94,7 @@ async function loadBookingContact(bookingId: string) {
     trackingBookingId = leadBooking.id
   }
   const reference = booking.order_group_reference ?? booking.reference
-  if (booking.customer_phone_e164 || !booking.customer_id) {
-    return { booking, phone: booking.customer_phone_e164 ?? null, trackingBookingId, reference }
-  }
+  if (!booking.customer_id) return { booking, phone: null, trackingBookingId, reference }
   const { data: profile, error: profileError } = await supabase
     .from('profiles')
     .select('phone_e164')
@@ -109,21 +105,16 @@ async function loadBookingContact(bookingId: string) {
 }
 
 export async function notifyCustomerOfAssignment(booking: AssignedBooking) {
-  const [contact, vehicleResult, driverResult] = await Promise.all([
-    loadBookingContact(booking.id),
+  const [vehicleResult, driverResult] = await Promise.all([
     booking.vehicle_id ? supabase.from('vehicles').select('registration_number').eq('id', booking.vehicle_id).maybeSingle() : Promise.resolve({ data: null, error: null }),
     booking.driver_id ? supabase.from('drivers').select('name').eq('id', booking.driver_id).maybeSingle() : Promise.resolve({ data: null, error: null }),
   ])
   const queryError = vehicleResult.error ?? driverResult.error
   if (queryError) throw new Error(`Assignment notification lookup failed: ${queryError.message}`)
-  const { token } = await getOrCreateTrackingToken(contact?.trackingBookingId ?? booking.id)
-  const email = await loadCustomerEmail(booking.customer_id, contact?.booking.customer_email)
-
   const vehicle = vehicleResult.data?.registration_number ?? 'Assigned tanker'
   const driver = driverResult.data?.name ?? 'Assigned driver'
-  const trackingUrl = `${config.FRONTEND_ORIGIN}/track/${token}`
   const customerMapUrl = booking.latitude !== null && booking.longitude !== null && booking.latitude !== undefined && booking.longitude !== undefined
-    ? `https://www.google.com/maps/search/?api=1&query=${booking.latitude},${booking.longitude}`
+    ? `https://www.openstreetmap.org/?mlat=${booking.latitude}&mlon=${booking.longitude}#map=16/${booking.latitude}/${booking.longitude}`
     : null
   const detail = `Fleet assigned: ${vehicle}. Driver: ${driver}. Open your booking to follow live tracking.`
   // The tracking link is sent by email and WhatsApp only. It is not stored in notifications or push payloads.
@@ -138,42 +129,16 @@ export async function notifyCustomerOfAssignment(booking: AssignedBooking) {
     payload,
   })
 
-  const reference = contact?.reference ?? booking.order_group_reference ?? booking.reference ?? booking.id
-  const emailResult = email
-    ? await sendTemplateEmail('vendor_acceptance', email, {
-      reference,
-      vehicle,
-      driver,
-      trackingUrl,
-      customerMapDetail: customerMapUrl ? `Delivery location: ${customerMapUrl}` : '',
-    })
-    : { queued: false, reason: 'No customer email' }
-  if (email && !emailResult.queued) logger.warn('booking.email_not_queued', {
-    bookingId: booking.id,
-    event: 'vendor_acceptance',
-    reason: emailResult.reason ?? 'Email delivery was not queued',
-  })
-  const whatsapp = await notifyCustomerWhatsApp(
-    contact?.phone ?? booking.customer_phone_e164,
-    'vendor_acceptance',
-    {
-      reference,
-      vehicle,
-      driver,
-      trackingUrl,
-    },
-  )
-  return { vehicle, driver, trackingUrl, email: emailResult, whatsapp }
+  return { vehicle, driver }
 }
 
-export async function notifyCustomerOfBooking(phoneE164: string | null | undefined, bookingId: string, reference: string) {
+export async function notifyCustomerOfBooking(bookingId: string, reference: string) {
   try {
     const contact = await loadBookingContact(bookingId)
     if (!contact) return { queued: false, reason: 'Booking not found' }
-    const recipient = phoneE164 || contact.phone
-    const { token } = await getOrCreateTrackingToken(contact.trackingBookingId)
+    const recipient = contact.phone
     const confirmationReference = contact.reference ?? reference
-    const trackingUrl = `${config.FRONTEND_ORIGIN}/track/${token}`
+    const trackingUrl = `${config.FRONTEND_ORIGIN}/tracking`
     let whatsapp: Awaited<ReturnType<typeof notifyCustomerWhatsApp>> = {
       queued: false,
       reason: recipient ? 'Tracking confirmation already sent' : 'No phone',
@@ -219,7 +184,6 @@ export async function notifyCustomerOfBooking(phoneE164: string | null | undefin
       contact.trackingBookingId,
       confirmationReference,
       trackingUrl,
-      contact.booking.customer_email,
     )
     return { queued: whatsapp.queued || email.queued, whatsapp, email }
   } catch (error) {
@@ -260,11 +224,10 @@ async function notifyBookingConfirmationEmail(
   trackingBookingId: string,
   reference: string,
   trackingUrl: string,
-  bookingEmail?: string | null,
 ) {
   let claimedAt: string | undefined
   try {
-    const email = await loadCustomerEmail(customerId, bookingEmail)
+    const email = await loadCustomerEmail(customerId)
     if (!email) return { queued: false, reason: 'No customer email' }
 
     claimedAt = new Date().toISOString()
@@ -328,24 +291,12 @@ export async function notifyCustomerOfBookingWhatsApp(
   vars: Record<string, string>,
 ) {
   try {
+    if (key === 'delivery_confirmation') {
+      return { queued: false, reason: 'Delivery tracking update is handled by the customer message outbox' }
+    }
     const contact = await loadBookingContact(bookingId)
     if (!contact) return { queued: false, reason: 'Booking not found' }
     const reference = contact.reference ?? vars.reference ?? bookingId
-    if (key === 'delivery_confirmation') {
-      const email = await notifyCustomerEmail(
-        bookingId,
-        contact.booking.customer_id,
-        'delivery_confirmation',
-        { reference },
-        key,
-        contact.booking.customer_email,
-      )
-      const whatsapp = await notifyCustomerWhatsApp(contact.phone, key, {
-        ...vars,
-        reference,
-      })
-      return { queued: whatsapp.queued || email.queued, whatsapp, email }
-    }
     if (!contact.phone) return { queued: false, reason: 'No phone' }
     return await notifyCustomerWhatsApp(contact.phone, key, {
       reference,
@@ -371,35 +322,25 @@ export async function notifyCustomerOfBookingStatus(
     const update = customerBookingUpdates[event]
     const reference = contact.reference ?? bookingId
     const pushPromise = sendBookingStatusPush(contact, bookingId, event, update, reference)
-    let trackingUrl: string | null = null
-    try {
-      const { token } = await getOrCreateTrackingToken(contact.trackingBookingId)
-      trackingUrl = `${config.FRONTEND_ORIGIN}/track/${token}`
-    } catch (error) {
-      logger.warn('booking.status_tracking_link_failed', {
-        bookingId,
-        event,
-        error: errorMessage(error),
-      })
+    if (['vendor_assigned', 'accepted', 'en_route', 'arrived', 'cancelled', 'delivered'].includes(event)) {
+      const push = await pushPromise
+      return { queued: push.queued, push, whatsapp: { queued: false }, email: { queued: false } }
     }
+    const trackingUrl = `${config.FRONTEND_ORIGIN}/tracking`
     const [push, whatsapp, email] = await Promise.all([
       pushPromise,
-      trackingUrl
-        ? notifyCustomerWhatsApp(contact.phone, 'booking_status_update', {
+      notifyCustomerWhatsApp(contact.phone, 'booking_status_update', {
         reference,
         status: update.status,
         detail: update.detail,
         trackingUrl,
-          })
-        : Promise.resolve({ queued: false, reason: 'Tracking link unavailable' }),
-      trackingUrl
-        ? notifyCustomerEmail(bookingId, contact.booking.customer_id, bookingStatusEmailTemplates[event], {
+      }),
+      notifyCustomerEmail(bookingId, contact.booking.customer_id, bookingStatusEmailTemplates[event], {
         reference,
         status: update.status,
         detail: update.detail,
         trackingUrl,
-          }, event, contact.booking.customer_email)
-        : Promise.resolve({ queued: false, reason: 'Tracking link unavailable' }),
+      }, event),
     ])
     return { queued: push.queued || whatsapp.queued || email.queued, push, whatsapp, email }
   } catch (error) {

@@ -5,10 +5,15 @@ import { applyDatabaseMigrations } from '../lib/databaseMigrations.js'
 import { logger } from '../lib/logger.js'
 
 async function main() {
-  if (!databasePool) throw new Error('SUPABASE_DB_URL is required to apply database migrations.')
   const migrationsDirectory = resolve(process.cwd(), 'supabase', 'migrations')
   const entries = await readdir(migrationsDirectory, { withFileTypes: true })
   const sqlFiles = entries.filter((entry) => entry.isFile() && entry.name.endsWith('.sql'))
+  if (sqlFiles.length === 0) {
+    throw new Error(
+      'No incremental SQL migrations are retained. supabase/001_initial.sql is destructive and cannot upgrade an existing database; use db:reset only for a disposable database.',
+    )
+  }
+  if (!databasePool) throw new Error('SUPABASE_DB_URL is required to apply database migrations.')
   const migrations = await Promise.all(sqlFiles.map(async (file) => ({
     name: file.name,
     sql: await readFile(resolve(migrationsDirectory, file.name), 'utf8'),

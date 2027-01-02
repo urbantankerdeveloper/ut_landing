@@ -15,7 +15,7 @@ function futureDateInputValue(days = 1) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 }
 
-async function mockBookingApi(page: Page, verifiedPhone = false) {
+async function mockBookingApi(page: Page, verifiedPhone = false, codEnabled = true) {
   const fulfill = (body: unknown, status = 200) => (route: Route) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
   const bookingPayloads: Record<string, unknown>[] = []
   await page.route('**/api/config/flags', fulfill({
@@ -26,6 +26,7 @@ async function mockBookingApi(page: Page, verifiedPhone = false) {
     order_tracking_board_enabled: true,
     vendor_earnings_realtime_enabled: true,
     online_payment_enabled: true,
+    cod_enabled: codEnabled,
     manual_assignment_mode_enabled: false,
     admin_availability_toggle_enabled: true,
     admin_dashboard_v2_enabled: true,
@@ -60,6 +61,13 @@ async function mockBookingApi(page: Page, verifiedPhone = false) {
   return bookingPayloads
 }
 
+async function verifyBookingPhone(page: Page) {
+  for (const [index, digit] of [...'123456'].entries()) {
+    await page.getByRole('textbox', { name: `Digit ${index + 1} of 6` }).fill(digit)
+  }
+  await page.getByRole('button', { name: 'Verify' }).click()
+}
+
 test('checkout keeps Card or UPI and cash available while Wallet is disabled', async ({ page }) => {
   await mockBookingApi(page)
   await page.goto('/')
@@ -76,7 +84,17 @@ test('checkout keeps Card or UPI and cash available while Wallet is disabled', a
   await expect(page.getByRole('radio', { name: /Wallet/ })).toHaveCount(0)
 })
 
-async function completeBookingDetails(page: Page, applyCoupon = false, useSummaryAction = false) {
+test('checkout hides COD when the COD feature flag is disabled', async ({ page }) => {
+  await mockBookingApi(page, false, false)
+  await page.goto('/')
+  await completeBookingDetails(page)
+
+  await expect(page.getByRole('radio', { name: /Card or UPI/ })).toBeVisible()
+  await expect(page.getByRole('radio', { name: /Cash on delivery/ })).toHaveCount(0)
+  await expect(page.getByRole('radio', { name: /Wallet/ })).toHaveCount(0)
+})
+
+async function completeBookingDetails(page: Page, applyCoupon = false) {
   await page.getByRole('button', { name: /Book now|Start a new booking/ }).first().click()
   await page.locator('.booking-line').first().getByLabel('Water type').selectOption('Construction water')
   await page.getByRole('textbox', { name: 'Customer / company name' }).fill('Test Customer')
@@ -85,9 +103,7 @@ async function completeBookingDetails(page: Page, applyCoupon = false, useSummar
   await page.getByLabel('Preferred time').selectOption('07:00')
   await page.getByRole('textbox', { name: /Mobile number/ }).fill('9876543210')
   await page.getByRole('button', { name: 'Send code' }).click()
-  for (const [index, digit] of Array.from('123456').entries()) {
-    await page.getByLabel(`Digit ${index + 1} of 6`).fill(digit)
-  }
+  await verifyBookingPhone(page)
   await expect(page.getByText('Mobile number verified. It can be used for all selected services.')).toBeVisible()
   if (useSummaryAction) await page.locator('.booking-summary-action').click()
   else await page.locator('.booking-form').getByRole('button', { name: 'Review booking' }).click()
@@ -261,10 +277,11 @@ test('booking auto-verifies the phone after six digits and clears verification w
     await page.getByLabel(`Digit ${index + 1} of 6`).fill(digit)
   }
   await expect(page.getByText('Mobile number verified. It can be used for all selected services.')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Verify' })).toHaveCount(0)
+  await expect(page.getByRole('dialog', { name: 'Verify booking phone' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Send code' })).toHaveCount(0)
 
   await mobileInput.fill('9123456789')
-  await expect(page.getByRole('group', { name: '6-digit verification code' })).toHaveCount(0)
+  await expect(page.getByRole('dialog', { name: 'Verify booking phone' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Send code' })).toBeVisible()
   await expect(page.getByText('Verify the shared contact number once for this booking.')).toBeVisible()
 })
@@ -404,11 +421,8 @@ test('multiple services retain separate details in one booking request', async (
   await page.getByRole('textbox', { name: 'Full address' }).fill('MG Road, Chennai')
   await page.getByRole('textbox', { name: /Mobile number/ }).fill('9876543210')
   await page.getByRole('button', { name: 'Send code' }).click()
-  for (const [index, digit] of Array.from('123456').entries()) {
-    await page.getByLabel(`Digit ${index + 1} of 6`).fill(digit)
-  }
-  await expect(page.getByText('Mobile number verified. It can be used for all selected services.')).toBeVisible()
-  await page.locator('.booking-form').getByRole('button', { name: 'Review booking' }).click()
+  await verifyBookingPhone(page)
+  await page.getByRole('button', { name: 'Review combined Summary' }).click()
   await page.getByRole('checkbox', { name: /I confirm these requirements/ }).check()
   await page.locator('.booking-form').getByRole('button', { name: /Continue to payment/ }).click()
   await page.getByRole('radio', { name: /Cash on delivery/ }).check()
@@ -453,9 +467,9 @@ test('booking blocks invalid mobile numbers before review', async ({ page }) => 
   const mobileInput = page.getByRole('textbox', { name: 'Mobile number' })
   await mobileInput.fill('9876543210')
   await mobileInput.fill('123')
-  await expect(page.locator('.booking-form').getByRole('button', { name: 'Review booking' })).toBeDisabled()
-  await expect(page.getByRole('group', { name: '6-digit verification code' })).toHaveCount(0)
-  await expect(page.getByRole('heading', { name: 'Book a service' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Review Summary' })).toBeDisabled()
+  await expect(page.getByRole('button', { name: 'Send code' })).toBeDisabled()
+  await expect(page.getByRole('heading', { name: 'One booking. Every service you need.' })).toBeVisible()
 })
 
 test('customer profile loads saved name, email, and phone values', async ({ page }) => {

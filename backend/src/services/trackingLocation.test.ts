@@ -39,7 +39,7 @@ describe('resolveTrackingLocation', () => {
     ).toBeNull()
   })
 
-  it('rejects invalid coordinates and waits for a location before assignment', () => {
+  it('rejects invalid coordinates and withholds location before trip start', () => {
     expect(
       resolveTrackingLocation('accepted', null, {
         latitude: 91,
@@ -48,6 +48,18 @@ describe('resolveTrackingLocation', () => {
     ).toBeNull()
     expect(
       resolveTrackingLocation('pending_vendor', null, registeredLocation),
+    ).toBeNull()
+    expect(
+      resolveTrackingLocation('accepted', {
+        latitude: 13.09,
+        longitude: 80.28,
+      }, registeredLocation),
+    ).toBeNull()
+    expect(
+      resolveTrackingLocation('cancelled', {
+        latitude: 13.09,
+        longitude: 80.28,
+      }, registeredLocation),
     ).toBeNull()
   })
 })

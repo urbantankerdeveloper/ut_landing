@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   submitted: [] as Array<Record<string, unknown>>,
   notificationError: null as { message: string } | null,
   enquiryError: null as { message: string } | null,
+  createAdminNotifications: vi.fn(),
 }))
 
 function chain(table: string, operations: Array<{ name: string; args: unknown[] }> = []): unknown {
@@ -29,6 +30,9 @@ vi.mock('../supabase.js', () => ({
 vi.mock('../services/scaling.js', () => ({ limiterStore: () => undefined }))
 vi.mock('../services/realtime.js', () => ({
   emitRealtimeToAdmins: (...args: unknown[]) => mocks.realtime(...args),
+}))
+vi.mock('../services/adminMobileNotifications.js', () => ({
+  createAdminNotifications: mocks.createAdminNotifications,
 }))
 vi.mock('../lib/logger.js', () => ({ logger: { error: (...args: unknown[]) => mocks.loggerError(...args) } }))
 vi.mock('express-rate-limit', () => ({
@@ -66,6 +70,8 @@ beforeEach(() => {
   mocks.submitted = []
   mocks.notificationError = null
   mocks.enquiryError = null
+  mocks.createAdminNotifications.mockReset()
+  mocks.createAdminNotifications.mockResolvedValue(1)
   mocks.respond.mockImplementation((table, operations) => {
     const insert = operations.find((operation) => operation.name === 'insert')
     if (table === 'enquiries' && insert) {
@@ -82,8 +88,6 @@ beforeEach(() => {
             error: null,
           }
     }
-    if (table === 'profiles') return { data: [{ id: 'admin-1' }], error: null }
-    if (table === 'notifications') return { data: null, error: mocks.notificationError }
     return { data: null, error: null }
   })
 })
@@ -116,6 +120,10 @@ describe('POST /service-enquiries', () => {
       serviceCategory: 'rmc',
       status: 'new',
     })
+    expect(mocks.createAdminNotifications).toHaveBeenCalledWith(expect.objectContaining({
+      eventType: 'enquiry.created',
+      push: expect.any(Object),
+    }))
   })
 
   it('accepts empty tanker capacity and service requirements', async () => {
@@ -164,7 +172,7 @@ describe('POST /service-enquiries', () => {
   })
 
   it('reports notification failure without losing the saved enquiry', async () => {
-    mocks.notificationError = { message: 'notification insert failed' }
+    mocks.createAdminNotifications.mockRejectedValue(new Error('notification insert failed'))
 
     const response = await request(buildApp())
       .post('/service-enquiries')

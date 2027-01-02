@@ -15,7 +15,7 @@ Read-only audit, 2026-11-03. Sources:
 ## Summary
 
 - Only `GET /customer/orders` and `GET /vendor/orders` paginate, and only with an offset and `pageSize` contract that the client already reads. Every other list is unpaged, and admin lists are fetched whole and paged on the client.
-- Polling is limited (customer tracking falls back to 60 s polling only when the socket is down; public tracking polls every 30 s; vendor GPS posts every 15 s while the Orders view is open).
+- Polling is limited (customer tracking falls back to 60 s polling only when the socket is down; vendor GPS posts every 15 s while the Orders view is open).
 - Several clients fan out: admin entity managers mount four lists each, "mark all read" sends one PATCH per notification, the Flutter vendor offline flush sends one POST per queued item.
 - Known client bugs found during the audit are listed in each file's Cross-cutting section (e.g. the partner form sends empty `partnerType`/`availability`; the pricing screen hard-codes `isActive: true`).
 
@@ -33,7 +33,7 @@ Counts: 132 live backend HTTP endpoints (method + path), 11 defined but not reac
 | Method | Path | Called at (file:line) | Request fields | Response fields read | Pagination | Caching/polling | Notes |
 |---|---|---|---|---|---|---|---|
 | POST | /auth/login | api/auth.ts:7; screens/LoginScreen.tsx:211 | email (if input has @) or username; password | accessToken, token, user.role, user.username, user.email, user.name | n/a | none (imperative, no RQ) | Missing `user` throws (caught at LoginScreen.tsx:216). No 429 handling. |
-| POST | /auth/signup | api/auth.ts:8; screens/LoginScreen.tsx:179 | email, password, name, phone, role, selfieJpegBase64 (customer, optional) | accessToken, token, emailSent, user.role, user.username, user.email, user.name | n/a | none | No token returned shows confirm-email message and switches to login (LoginScreen.tsx:181-186). requiresEmailVerification and userId not read. |
+| POST | /auth/signup | api/auth.ts; screens/LoginScreen.tsx | email, password, name, phone, role (customer, vendor, driver, or admin); role-specific business or licence fields; optional selfie | email verification challenge and approval state; active customer session after verification | n/a | none | Signup creates the selected account before approval. Vendor, driver, and admin accounts remain pending until approved; driver accounts also need a vendor-linked driver profile before sign-in. |
 | POST | /auth/password-reset | api/auth.ts:9; screens/LoginScreen.tsx:195 | email | none | n/a | none | Response not read. |
 | POST | /auth/password-update | api/auth.ts:10; screens/LoginScreen.tsx:202 | accessToken (taken from URL hash access_token when type=recovery, LoginScreen.tsx:66-71), password | none | n/a | none | Recovery token is cleared from the URL hash at LoginScreen.tsx:112. |
 | POST | /auth/refresh | api/client.ts:43 (raw fetch inside refreshSession); api/auth.ts:11 (authApi.refresh, no caller) | none (cookie, credentials include) | accessToken, token | n/a | single-flight (client.ts:38-60) | Triggered on any 401 for non-/auth paths, then one retry (client.ts:113-115). No Retry-After handling. |
@@ -284,11 +284,11 @@ Connection lifecycle: `io(url, { auth: callback returning accessToken, reconnect
 | POST | /customer/push-subscription | api/customer.ts:154; hooks/useCustomerData.ts:36 (useCustomerPushSubscription); screens/CustomerPushSettings.tsx:9 (reachable via the notifications route) | PushSubscription JSON (endpoint, keys, expirationTime) | none | n/a | none | Subscribes with the VAPID public key from VITE_VAPID_PUBLIC_KEY (hooks/useCustomerData.ts:36). The toggle is not synced with an existing browser subscription on mount (CustomerPushSettings.tsx:7). |
 | DELETE | /customer/push-subscription | api/customer.ts:155; hooks/useCustomerData.ts:36 (useCustomerPushSubscription); screens/CustomerPushSettings.tsx:9 | endpoint (JSON body on DELETE) | none | n/a | none | Called when the user disables push. |
 
-### Domain: public tracking
+### Domain: authenticated customer tracking
 
 | Method | Path | Called at (file:line) | Request fields | Response fields read | Pagination | Caching/polling | Notes |
 |---|---|---|---|---|---|---|---|
-| GET | /public/tracking/:token | api/customer.ts:124; screens/PublicTrackingScreen.tsx:14 (inline useQuery); mounted from components/ScreenRenderer.tsx:35 | token in path (encodeURIComponent) | bookingReference, status, expectedDelivery, vehicle, driver, lastLocation.latitude, lastLocation.longitude, events[].status, events[].note, events[].createdAt | n/a | refetchInterval 30s (PublicTrackingScreen.tsx:14); manual refresh button (PublicTrackingScreen.tsx:36, disabled while fetching); no socket; enabled only in browser (inBrowser) | Not read: trackingAvailable, lastLocation.accuracy, lastLocation.recordedAt. events.map is not null-guarded (PublicTrackingScreen.tsx:41). The client sends only the token; no auth header is needed for this route in the client code. |
+| GET | /customer/orders/:id/tracking | api/customer.ts:238; hooks/useCustomerData.ts:23-26; screens/CustomerTrackingPanel.tsx | booking UUID in path; authenticated session | orderId, status, driverAssigned, driver/phone, vehicle, ETA; live/customer coordinates only while en_route or arrived | n/a | socket-driven invalidation with polling fallback | The route `/track/:bookingId` requires a signed-in customer; the REST handler checks booking ownership. No public token or OTP tracking endpoint is mounted. |
 
 ### Cross-cutting
 
@@ -506,11 +506,11 @@ The app calls only the admin side of partner applications. Both rows are the sam
 | POST | `/devices/register` | lib/services/api/notification_api.dart:58-70 (request 62-68); caller lib/services/push_notification_service.dart:68-78 | token (OneSignal push subscription id), platform ('ios' or 'android', from defaultTargetPlatform) | ignored | none | Called on init (push_notification_service.dart:38-39), on subscription change (32-37), and on identify after sign-in or session restore (42-48; from app_controller.dart:414, 416 via _setSession) | Errors swallowed; not retried. server: routes/devices.ts:9-11 (token 10-4096 chars; platform enum android or ios; appVersion optional). |
 | DELETE | `/devices/register` | lib/services/api/notification_api.dart:72-78 (request 73); caller push_notification_service.dart:57-62 | token (body) | ignored | none | Called from signOut (app_controller.dart:328) before the session is cleared | Errors swallowed. server: routes/devices.ts:50. |
 
-### public tracking
+### authenticated customer tracking
 
 | Method | Path | Called at (file:line) | Request fields | Response fields read | Pagination | Caching/polling | Notes |
 |---|---|---|---|---|---|---|---|
-| GET | `/public/tracking/${Uri.encodeComponent(token)}` | lib/services/api/customer_api.dart:169-178 (request 170-172) | none (token in path, URI-encoded); no auth required | bookingReference, status (default pending), expectedDelivery, vehicle, driver, lastLocation (latitude, longitude, accuracy, recordedAt), events[] (status, note, createdAt), trackingAvailable | none | lib/screens/public_tracking_screen.dart: Timer.periodic 30 s (lines 37, 72); refresh immediately on open and on resume (52-56, 70-74); timer cancelled on paused or inactive (57-60) | retry: false (blocks only the 401 refresh; GET 502/503/504 and network errors are still retried). Caller: public_tracking_screen.dart:86. Deep link opens it from lib/app/app.dart:43-61 via lib/services/tracking_link.dart. server: routes/publicTracking.ts:21-60 (token must match ^[A-Za-z0-9_-]{40,60}$; 404 otherwise); event keys match (status from to_status, note, createdAt). |
+| GET | `/customer/orders/${Uri.encodeComponent(bookingId)}/tracking` | `lib/features/customer/booking/data/api_customer_repository.dart:221` (via `CustomerTrackingScreen`) | booking UUID in path; authenticated session | status and assignment details; live/customer coordinates only during `en_route` or `arrived` | none | realtime while screen is active, with polling fallback | Server checks the signed-in customer owns the booking. The current Flutter router has a tracking screen for an in-app booking ID, but no OS-level WhatsApp/email deep-link handler. |
 
 ### realtime
 
@@ -614,8 +614,7 @@ Startup performs only local reads before `runApp` (`lib/main.dart:14-25`). Fireb
 
 | Where | Interval | What it calls | When it runs |
 |---|---|---|---|
-| booking_details_screen.dart:49-57 | 60 s | GET /customer/orders/{id}/tracking (invalidate tracking provider) | Only while the socket is down and the app is in the foreground |
-| public_tracking_screen.dart:37, 70-74 | 30 s | GET /public/tracking/{token} | Always while the screen is open and foregrounded; restarted on resume |
+| customer_tracking_screen.dart:59-63 | 15 s | GET /customer/orders/{id}/tracking | While the screen is open; socket events also refresh tracking, and the timer/socket are stopped on delivery, cancellation or screen disposal |
 | order_actions_sheet.dart:38, 341-344 | 15 s | POST /vendor/location (latest fix only) | While location sharing is active; no send without a new fix |
 | live_quote_summary.dart:46, 102 | 400 ms debounce | POST /customer/orders/quote-preview | On every change in the booking form |
 | resend_cooldown.dart:20-21 | 1 s | none (UI countdown only) | After each OTP send, for 30 s |

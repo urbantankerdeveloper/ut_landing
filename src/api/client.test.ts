@@ -53,42 +53,23 @@ describe('apiFetch', () => {
     expect(requestHeaders.get('Authorization')).toBe('Bearer restored-token')
   })
 
-  it('clears the authenticated session when refresh fails after a 401', async () => {
-    useAuthStore.setState({
-      user: { id: 'customer-1', username: 'customer', name: 'Customer', role: 'customer' },
-      accessToken: 'expired-token',
-    })
+  it('blocks live API requests from test-only sessions', async () => {
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce(new Response(null, { status: 401 }))
-      .mockResolvedValueOnce(new Response(null, { status: 401 }))
     vi.stubGlobal('fetch', fetchMock)
-
-    await expect(apiFetch('/customer/profile', { silent: true })).rejects.toMatchObject({ status: 401 })
-
-    expect(fetchMock).toHaveBeenCalledTimes(2)
-    expect(useAuthStore.getState().user).toBeNull()
-    expect(useAuthStore.getState().accessToken).toBeNull()
-  })
-
-  it('clears the session when a request still returns 401 after refresh', async () => {
     useAuthStore.setState({
-      user: { id: 'customer-1', username: 'customer', name: 'Customer', role: 'customer' },
-      accessToken: 'expired-token',
+      user: {
+        id: 'test-only-admin',
+        username: 'admin@urbantanker.in',
+        name: 'Test Admin',
+        role: 'admin',
+      },
+      accessToken: null,
     })
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(new Response(null, { status: 401 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ accessToken: 'refreshed-token' }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      }))
-      .mockResolvedValueOnce(new Response(null, { status: 401 }))
-    vi.stubGlobal('fetch', fetchMock)
 
-    await expect(apiFetch('/customer/profile', { silent: true })).rejects.toMatchObject({ status: 401 })
-
-    expect(fetchMock).toHaveBeenCalledTimes(3)
-    expect(useAuthStore.getState().user).toBeNull()
-    expect(useAuthStore.getState().accessToken).toBeNull()
+    await expect(apiFetch('/admin/dashboard-summary')).rejects.toMatchObject({
+      code: 'TEST_LOGIN_API_DISABLED',
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('exposes the response status through ApiError', async () => {

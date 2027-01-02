@@ -200,6 +200,12 @@ function resolveCampaignName(key: SmsTemplateKey) {
     booking_status_update:
       config.COMBIRDS_CAMPAIGN_BOOKING_STATUS_UPDATE ??
       config.COMBIRDS_WABA_CAMPAIGN_NAME,
+    booking_tracking_active:
+      config.COMBIRDS_CAMPAIGN_BOOKING_TRACKING_ACTIVE ??
+      config.COMBIRDS_WABA_CAMPAIGN_NAME,
+    booking_tracking_terminal:
+      config.COMBIRDS_CAMPAIGN_BOOKING_TRACKING_TERMINAL ??
+      config.COMBIRDS_WABA_CAMPAIGN_NAME,
 
     vendor_acceptance:
       config.COMBIRDS_CAMPAIGN_VENDOR_ACCEPTANCE ??
@@ -219,6 +225,15 @@ function resolveCampaignName(key: SmsTemplateKey) {
 
     cod_reverted_to_cash:
       config.COMBIRDS_CAMPAIGN_COD_REVERTED_TO_CASH ??
+      config.COMBIRDS_WABA_CAMPAIGN_NAME,
+    admin_booking_confirmed:
+      config.COMBIRDS_CAMPAIGN_ADMIN_BOOKING_CONFIRMED ??
+      config.COMBIRDS_WABA_CAMPAIGN_NAME,
+    admin_partner_assigned:
+      config.COMBIRDS_CAMPAIGN_ADMIN_PARTNER_ASSIGNED ??
+      config.COMBIRDS_WABA_CAMPAIGN_NAME,
+    admin_dispatched:
+      config.COMBIRDS_CAMPAIGN_ADMIN_DISPATCHED ??
       config.COMBIRDS_WABA_CAMPAIGN_NAME,
   }
 

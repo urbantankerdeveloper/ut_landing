@@ -107,6 +107,7 @@ export const chromeContent = {
       vendorWorkspace: 'Vendor workspace | Urban Tanker',
       adminWorkspace: 'Admin workspace | Urban Tanker',
       dispatcherWorkspace: 'Dispatch workspace | Urban Tanker',
+      deliveryPartnerWorkspace: 'Delivery Partner workspace | Urban Tanker',
     },
     metaDescriptions: {
       fallback: 'One app for every water service.',
@@ -128,6 +129,7 @@ export const chromeContent = {
       'vendor-workspace': 'Vendor workspace for Urban Tanker orders, vehicles and drivers.',
       'admin-workspace': 'Admin workspace for Urban Tanker operations.',
       'dispatcher-workspace': 'Dispatch workspace for Urban Tanker live operations.',
+      'deliveryPartner-workspace': 'Delivery Partner workspace for Urban Tanker.',
     },
     leavePartner: {
       title: 'Leave partner application?',

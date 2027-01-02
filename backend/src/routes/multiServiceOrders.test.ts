@@ -50,6 +50,7 @@ vi.mock('../middleware/auth.js', () => ({
     if (!roles.includes(mocks.role)) return response.status(403).json({ error: 'Insufficient permissions' })
     next()
   },
+  requireAdminScope: () => (_request: unknown, _response: unknown, next: () => void) => next(),
 }))
 vi.mock('../services/realtime.js', () => ({ emitRealtimeToUser: vi.fn(), emitRealtimeToVendor: vi.fn() }))
 vi.mock('../services/pushNotifications.js', () => ({ sendPushNotification: vi.fn().mockResolvedValue(undefined) }))
@@ -73,6 +74,7 @@ function buildApp() {
 
 beforeEach(() => {
   config.MULTI_SERVICE_ORDERS_ENABLED = true
+  config.featureFlags.cod_enabled = true
   config.MULTI_SERVICE_MIN_APP_VERSION = '1.1.0'
   config.FULFILMENT_DELIVERY_CHARGE_PAISE = 0
   config.FULFILMENT_MINIMUM_CHARGE_PAISE = 0
@@ -107,6 +109,25 @@ beforeEach(() => {
 })
 
 describe('multi-service order contracts', () => {
+  it('rejects COD multi-service orders when the COD flag is disabled', async () => {
+    config.featureFlags.cod_enabled = false
+
+    const response = await request(buildApp()).post('/customer/multi-service-orders').send({
+      paymentMethod: 'cod',
+      phone: '9876543210',
+      items: [{
+        serviceId: 'water_tanker',
+        quantity: 1,
+        location: '12 Main Road, Chennai',
+        deliveryDate: '2027-01-05',
+      }],
+    })
+
+    expect(response.status).toBe(403)
+    expect(response.body.error).toContain('Cash on delivery is currently disabled')
+    expect(mocks.rpcCalls).toEqual([])
+  })
+
   it('rejects clients below the configured app version before querying service data', async () => {
     const response = await request(buildApp()).get('/customer/service-types').set('x-app-version', '1.0.9')
     expect(response.status).toBe(426)

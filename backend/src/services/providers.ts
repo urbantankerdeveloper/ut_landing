@@ -2,8 +2,8 @@ import nodemailer, { type Transporter } from 'nodemailer'
 import { config } from '../config.js'
 import { escapeHtml } from '../lib/html.js'
 
-export function isEmailConfigured() {
-  return Boolean(config.MAIL_FROM && (
+export function isEmailConfigured(fromAddress = config.MAIL_FROM) {
+  return Boolean(fromAddress && (
     config.EMAIL_PROVIDER === 'resend'
       ? config.RESEND_API_KEY
       : config.SMTP_USER && config.SMTP_PASSWORD
@@ -23,8 +23,9 @@ function emailTransporter() {
   return smtpTransporter
 }
 
-export async function sendEmail(to: string, subject: string, html: string) {
-  if (!isEmailConfigured()) {
+export async function sendEmail(to: string | string[], subject: string, html: string, text?: string, fromOverride?: string) {
+  const from = fromOverride ?? config.MAIL_FROM
+  if (!isEmailConfigured(from)) {
     return { queued: false, reason: 'RESEND_API_KEY and MAIL_FROM, or SMTP_USER, SMTP_PASSWORD, and MAIL_FROM are not configured' }
   }
   if (config.EMAIL_PROVIDER === 'resend') {
@@ -37,7 +38,13 @@ export async function sendEmail(to: string, subject: string, html: string) {
         Authorization: `Bearer ${config.RESEND_API_KEY}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ from: config.MAIL_FROM, to: [to], subject, html }),
+      body: JSON.stringify({
+        from,
+        to: Array.isArray(to) ? to : [to],
+        subject,
+        html,
+        ...(text ? { text } : {}),
+      }),
       signal: AbortSignal.timeout(config.EXTERNAL_FETCH_TIMEOUT_MS ?? 8000),
     })
     if (!response.ok) {
@@ -46,10 +53,17 @@ export async function sendEmail(to: string, subject: string, html: string) {
         responseCode: response.status,
       })
     }
-    return { queued: true }
+    const providerResult = await response.json() as { id?: string }
+    return { queued: true, providerMessageId: providerResult.id }
   }
-  await emailTransporter().sendMail({ from: config.MAIL_FROM, to, subject, html })
-  return { queued: true }
+  const info = await emailTransporter().sendMail({
+    from,
+    to,
+    subject,
+    html,
+    ...(text ? { text } : {}),
+  })
+  return { queued: true, providerMessageId: info.messageId }
 }
 
 export async function sendSms(to: string, body: string) {

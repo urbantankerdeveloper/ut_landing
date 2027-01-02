@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Outlet, useBlocker, useLocation } from 'react-router'
+import { Outlet, useBlocker, useLocation, useNavigate } from 'react-router'
 import { authApi, type PhoneVerifyResult } from '../api/auth'
 import { registerPhoneVerificationHandler } from '../api/client'
 import { Header } from '../components/Header'
@@ -20,7 +20,9 @@ import { notifyError, notifySuccess } from '../utils/notify'
 export function AppShell() {
 	useFormGuards()
 	const { activeScreen, navigate } = useAppNavigation()
-	const { pathname } = useLocation()
+	const location = useLocation()
+	const { pathname } = location
+	const routerNavigate = useNavigate()
 	const isPublicTracking = /^\/track\/[A-Za-z0-9_-]+$/.test(pathname)
 	const partnerFormDirty = useNavigationStore((state) => state.partnerFormDirty)
 	const bookingCompleted = useNavigationStore((state) => state.bookingCompleted)
@@ -35,8 +37,21 @@ export function AppShell() {
 	const phoneVerifyDialogEnabled = import.meta.env.VITE_PHONE_VERIFY_DIALOG_ENABLED === 'true'
 	const blocker = useBlocker(({ currentLocation, nextLocation }) => currentLocation.pathname !== nextLocation.pathname && needsLeaveConfirmation(currentLocation.pathname, nextLocation.pathname))
 	useEffect(() => {
-		if (user && (activeScreen === 'login' || activeScreen === 'account')) navigate('home', { replace: true })
-	}, [activeScreen, navigate, user])
+		if (!user || (activeScreen !== 'login' && activeScreen !== 'account')) return
+		const from = (location.state as { from?: { pathname?: unknown; search?: unknown; hash?: unknown } } | null)?.from
+		if (typeof from?.pathname === 'string' && (
+			/^\/workspace\/(?:customer|vendor|dispatcher|admin)\/?$/.test(from.pathname)
+			|| /^\/track\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(from.pathname)
+		)) {
+			routerNavigate({
+				pathname: from.pathname,
+				search: typeof from.search === 'string' ? from.search : '',
+				hash: typeof from.hash === 'string' ? from.hash : '',
+			}, { replace: true })
+			return
+		}
+		navigate('home', { replace: true })
+	}, [activeScreen, location.state, navigate, routerNavigate, user])
 	useEffect(() => {
 		if (!phoneVerifyDialogEnabled || !hasHydrated || !user) {
 			if (!user) {

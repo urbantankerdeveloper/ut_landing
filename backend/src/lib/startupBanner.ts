@@ -64,7 +64,6 @@ export function helpGuide() {
     '  http.request   every API response (method, path, status, durationMs)',
     '  slow_request   responses slower than SLOW_REQUEST_MS (default 800)',
     '  http.error     an unhandled route error, with the status code returned',
-    '  Tracking tokens in /api/public/tracking/:token are masked as :token.',
     '',
     'TROUBLESHOOTING',
     '  Missing SMS or email codes: check the sms_failed and smtp lines, or run npm run smtp:test',

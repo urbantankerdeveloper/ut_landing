@@ -5,7 +5,21 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   userId: 'customer-phone-user',
   currentEmail: 'customer@example.com',
-  phoneProfile: { phone_e164: null as string | null, phone_verified: false, phone_verified_at: null as string | null },
+  phoneProfile: {
+    phone_e164: null as string | null,
+    phone_verified: false,
+    phone_verified_at: null as string | null,
+    role: 'customer' as string,
+    whatsapp_tracking_opt_in: false as boolean,
+    whatsapp_tracking_opt_in_at: null as string | null,
+  } as {
+    phone_e164: string | null
+    phone_verified: boolean
+    phone_verified_at: string | null
+    role?: string
+    whatsapp_tracking_opt_in?: boolean
+    whatsapp_tracking_opt_in_at?: string | null
+  },
   bookingChallengeAvailable: false,
   bookingChallengeConsumed: false,
   emailChallengeAvailable: false,
@@ -60,10 +74,18 @@ function buildApp() {
 }
 
 beforeEach(() => {
+  config.featureFlags.cod_enabled = true
   config.PHONE_VERIFY_DIALOG_ENABLED = false
   config.PHONE_VERIFY_REQUIRED_AFTER = undefined
   config.REQUIRE_BOOKING_PHONE_VERIFICATION = true
-  mocks.phoneProfile = { phone_e164: null, phone_verified: false, phone_verified_at: null }
+  mocks.phoneProfile = {
+    phone_e164: null,
+    phone_verified: false,
+    phone_verified_at: null,
+    role: 'customer',
+    whatsapp_tracking_opt_in: false,
+    whatsapp_tracking_opt_in_at: null,
+  }
   mocks.currentEmail = 'customer@example.com'
   mocks.bookingChallengeAvailable = false
   mocks.bookingChallengeConsumed = false
@@ -74,7 +96,19 @@ beforeEach(() => {
   mocks.respond.mockReset()
   mocks.respond.mockImplementation((table, operations) => {
     mocks.calls.push({ table, operations })
-    if (table === 'profiles') return { data: mocks.phoneProfile, error: null }
+    if (table === 'profiles') {
+      const updateOperation = operations.find((operation) => operation.name === 'update')
+      if (updateOperation?.args[0] && typeof updateOperation.args[0] === 'object') {
+        const values = updateOperation.args[0] as Record<string, unknown>
+        if (typeof values.whatsapp_tracking_opt_in === 'boolean') {
+          mocks.phoneProfile.whatsapp_tracking_opt_in = values.whatsapp_tracking_opt_in
+          mocks.phoneProfile.whatsapp_tracking_opt_in_at = typeof values.whatsapp_tracking_opt_in_at === 'string'
+            ? values.whatsapp_tracking_opt_in_at
+            : null
+        }
+      }
+      return { data: mocks.phoneProfile, error: null }
+    }
     if (table === 'guest_otp_challenges') {
       const bookingChallenge = operations.some((operation) =>
         operation.name === 'eq' && operation.args[0] === 'template_key' && operation.args[1] === 'booking_verification_otp',
@@ -152,6 +186,32 @@ describe('account phone verification on customer orders', () => {
     expect(mocks.calls.some(({ table }) => table === 'bookings')).toBe(false)
   })
 
+  it('rejects COD booking when the COD flag is disabled', async () => {
+    config.featureFlags.cod_enabled = false
+
+    const response = await request(buildApp()).post('/orders').send({
+      serviceId: 'water_tanker',
+      location: '12 Main Road, Chennai',
+      deliveryDate: new Date(Date.now() + 24 * 60 * 60_000).toISOString().slice(0, 10),
+      paymentMethod: 'cod',
+    })
+
+    expect(response.status).toBe(403)
+    expect(response.body.error).toContain('Cash on delivery is currently disabled')
+    expect(mocks.calls.some(({ table }) => table === 'bookings')).toBe(false)
+  })
+
+  it('rejects COD checkout settlement when the COD flag is disabled', async () => {
+    config.featureFlags.cod_enabled = false
+
+    const response = await request(buildApp())
+      .post('/checkouts/checkout-1/cash-on-delivery')
+
+    expect(response.status).toBe(403)
+    expect(response.body.error).toContain('Cash on delivery is currently disabled')
+    expect(mocks.calls).toEqual([])
+  })
+
   it('does not present an account-verification challenge as per-order verification', async () => {
     config.REQUIRE_BOOKING_PHONE_VERIFICATION = true
     mocks.phoneProfile = { phone_e164: '+919876543210', phone_verified: true, phone_verified_at: new Date().toISOString() }
@@ -197,6 +257,21 @@ describe('account phone verification on customer orders', () => {
     expect(mocks.calls.some(({ table, operations }) =>
       table === 'profiles' && operations.some((operation) => operation.name === 'update'),
     )).toBe(false)
+  })
+
+  it('allows a phone-only account to update its name without inventing an email', async () => {
+    mocks.currentEmail = 'phone-user@phone.urbantanker.local'
+
+    const response = await request(buildApp()).patch('/profile').send({
+      name: 'Customer Name',
+    })
+
+    expect(response.status).toBe(200)
+    expect(response.body.email).toBe('')
+    expect(mocks.emailUpdates).toEqual([])
+    expect(mocks.calls.some(({ table, operations }) =>
+      table === 'profiles' && operations.some((operation) => operation.name === 'update'),
+    )).toBe(true)
   })
 
   it('consumes a verified email challenge before saving an account email change', async () => {
@@ -247,5 +322,28 @@ describe('account phone verification on customer orders', () => {
     )
     expect(claims).toHaveLength(2)
     expect(claims[0]?.operations).toContainEqual({ name: 'is', args: ['consumed_at', null] })
+  })
+
+  it('records customer WhatsApp opt-in and the consent time', async () => {
+    const response = await request(buildApp())
+      .patch('/profile/tracking-message-consent')
+      .send({ whatsappTrackingOptIn: true })
+
+    expect(response.status).toBe(200)
+    expect(response.body.whatsappTrackingOptIn).toBe(true)
+    expect(mocks.phoneProfile.whatsapp_tracking_opt_in_at).toEqual(expect.any(String))
+  })
+
+  it('does not allow non-customers to change WhatsApp tracking consent', async () => {
+    mocks.phoneProfile.role = 'vendor'
+
+    const response = await request(buildApp())
+      .patch('/profile/tracking-message-consent')
+      .send({ whatsappTrackingOptIn: true })
+
+    expect(response.status).toBe(403)
+    expect(mocks.calls.some(({ table, operations }) =>
+      table === 'profiles' && operations.some((operation) => operation.name === 'update'),
+    )).toBe(false)
   })
 })

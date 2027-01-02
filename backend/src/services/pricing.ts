@@ -132,7 +132,7 @@ export async function quoteServices(
   let discountPaise = 0
   let couponId: string | undefined
   if (couponCode?.trim()) {
-    const { data: coupon, error: couponError } = await supabase.from('coupons').select('id,discount_type,discount_value,valid_until').eq('code', couponCode.trim().toUpperCase()).eq('is_active', true).or('valid_until.is.null,valid_until.gte.' + new Date().toISOString()).maybeSingle()
+    const { data: coupon, error: couponError } = await supabase.from('coupons').select('id,discount_type,discount_value,max_discount_paise,valid_until').eq('code', couponCode.trim().toUpperCase()).eq('is_active', true).or('valid_until.is.null,valid_until.gte.' + new Date().toISOString()).maybeSingle()
     if (couponError) throw new Error('Coupon could not be checked')
     if (!coupon || (coupon.valid_until && new Date(coupon.valid_until).getTime() <= Date.now())) throw new PricingError('Coupon is not available')
     if (customerId) {
@@ -143,21 +143,10 @@ export async function quoteServices(
     couponId = coupon.id
     const value = Number(coupon.discount_value)
     discountPaise = coupon.discount_type === 'percentage' ? Math.round(subtotalPaise * value / 100) : Math.round(value * 100)
-    discountPaise = Math.min(Math.max(discountPaise, 0), taxableBasePaise)
-  }
-  const gstTaxableBasePaise = Math.max(0, taxableBasePaise - discountPaise)
-  const gstRupees = Math.round((gstTaxableBasePaise / 100) * appliedGstRate)
-  const gstPaise = gstRupees * 100
-  const totalPaise = assertPayableAmount(gstTaxableBasePaise + gstPaise)
-  const quote = {
-    subtotalPaise,
-    serviceFeePaise: SERVICE_FEE_PAISE,
-    priorityFeePaise,
-    gstPaise,
-    gstRate: appliedGstRate,
-    discountPaise,
-    totalPaise,
-    couponId,
+    if (coupon.max_discount_paise != null) {
+      discountPaise = Math.min(discountPaise, Number(coupon.max_discount_paise))
+    }
+    discountPaise = Math.min(Math.max(discountPaise, 0), subtotalPaise + gstPaise)
   }
   const itemSubtotals = includeServiceAmounts || includeInvoiceLineItems
     ? serviceItemPrices(serviceItems, activeServices)

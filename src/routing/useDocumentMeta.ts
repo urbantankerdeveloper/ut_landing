@@ -26,6 +26,7 @@ const titles: Record<ScreenId, string> = {
   'vendor-workspace': c.appShell.documentTitles.vendorWorkspace,
   'admin-workspace': c.appShell.documentTitles.adminWorkspace,
   'dispatcher-workspace': c.appShell.documentTitles.dispatcherWorkspace,
+  'deliveryPartner-workspace': c.appShell.documentTitles.deliveryPartnerWorkspace,
 }
 
 function setHeadElement(selector: string, create: () => HTMLElement, apply: (element: HTMLElement) => void) {

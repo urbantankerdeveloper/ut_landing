@@ -5,6 +5,7 @@ import { logger } from '../lib/logger.js'
 import { toE164IndianMobile } from '../lib/phone.js'
 import { limiterStore } from '../services/scaling.js'
 import { emitRealtimeToAdmins } from '../services/realtime.js'
+import { createAdminNotifications } from '../services/adminMobileNotifications.js'
 import { supabase } from '../supabase.js'
 
 const router = Router()
@@ -125,25 +126,25 @@ router.post('/', submissionLimit, async (request, response) => {
     return response.status(500).json({ error: 'The enquiry could not be saved. Please try again.' })
   }
 
-  const { data: admins, error: adminsError } = await supabase
-    .from('profiles')
-    .select('id')
-    .eq('role', 'admin')
   let notificationStatus: 'created' | 'unavailable' = 'unavailable'
-  if (!adminsError && admins?.length) {
-    const { error: notificationError } = await supabase.from('notifications').insert(
-      admins.map((admin) => ({
-        recipient_id: admin.id,
-        event_type: 'enquiry.created',
-        title: `New ${serviceTitle.toLowerCase()} enquiry`,
-        payload: {
+  try {
+    const notificationsCreated = await createAdminNotifications({
+      eventType: 'enquiry.created',
+      title: `New ${serviceTitle.toLowerCase()} enquiry`,
+      payload: {
+        enquiryId: created.id,
+        serviceCategory: enquiry.serviceCategory,
+        status: 'new',
+      },
+      push: {
+        body: 'A new customer service enquiry needs review.',
+        data: {
           enquiryId: created.id,
           serviceCategory: enquiry.serviceCategory,
-          status: 'new',
         },
-      })),
-    )
-    if (!notificationError) {
+      },
+    })
+    if (notificationsCreated > 0) {
       notificationStatus = 'created'
       emitRealtimeToAdmins('enquiry.created', {
         enquiryId: created.id,
@@ -151,18 +152,17 @@ router.post('/', submissionLimit, async (request, response) => {
         status: 'new',
       })
     } else {
-      logger.error('service_enquiry.notification_failed', {
+      logger.error('service_enquiry.admin_lookup_failed', {
         requestId: response.locals.requestId,
         enquiryId: created.id,
-        databaseErrorCode: notificationError.code,
+        reason: 'no_admin_recipients',
       })
     }
-  } else {
-    logger.error('service_enquiry.admin_lookup_failed', {
+  } catch (error) {
+    logger.error('service_enquiry.notification_failed', {
       requestId: response.locals.requestId,
       enquiryId: created.id,
-      reason: adminsError ? 'admin_lookup_failed' : 'no_admin_recipients',
-      databaseErrorCode: adminsError?.code,
+      error: error instanceof Error ? error.message : 'Unknown error',
     })
   }
 

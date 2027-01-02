@@ -111,7 +111,7 @@ export async function reconcilePayment(row: PendingPayment, now: Date = new Date
   if (!settled?.length) return 'skipped'
 
   logger.info('payment.reconciled', { paymentId: row.id, note })
-  if (booking) await notifyCustomerOfBooking(booking.customer_phone_e164, booking.id, booking.reference)
+  if (booking) await notifyCustomerOfBooking(booking.id, booking.reference)
   await notifyPaidOnlineAfterCodSwitch(row.booking_id)
   return note === 'reconciled_from_razorpay' ? 'paid' : 'flagged'
 }

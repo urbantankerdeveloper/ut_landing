@@ -8,11 +8,16 @@ export const smsTemplateKeys = [
   'booking_verification_otp',
   'guest_booking_confirmation',
   'booking_status_update',
+  'booking_tracking_active',
+  'booking_tracking_terminal',
   'vendor_acceptance',
   'delivery_confirmation',
   'delivery_otp',
   'cod_switched_to_online',
   'cod_reverted_to_cash',
+  'admin_booking_confirmed',
+  'admin_partner_assigned',
+  'admin_dispatched',
 ] as const
 
 export type SmsTemplateKey = (typeof smsTemplateKeys)[number]
@@ -23,11 +28,16 @@ export const smsTemplateVariables: Record<SmsTemplateKey, readonly string[]> = {
   booking_verification_otp: ['otp'],
   guest_booking_confirmation: ['reference', 'trackingUrl'],
   booking_status_update: ['reference', 'status', 'detail', 'trackingUrl'],
+  booking_tracking_active: ['reference', 'status', 'driver', 'phone', 'vehicle', 'eta', 'trackingUrl'],
+  booking_tracking_terminal: ['reference', 'status'],
   vendor_acceptance: ['reference', 'vehicle', 'driver', 'trackingUrl'],
   delivery_confirmation: ['reference'],
   delivery_otp: ['reference', 'otp'],
   cod_switched_to_online: ['reference'],
   cod_reverted_to_cash: ['reference'],
+  admin_booking_confirmed: ['reference', 'status', 'detail', 'trackingUrl'],
+  admin_partner_assigned: ['reference', 'status', 'detail', 'trackingUrl'],
+  admin_dispatched: ['reference', 'status', 'detail', 'trackingUrl'],
 }
 
 // Placeholders an edited body must keep. An OTP message without {{otp}} cannot do its job.
@@ -36,11 +46,16 @@ export const smsTemplateRequiredVariables: Record<SmsTemplateKey, readonly strin
   booking_verification_otp: ['otp'],
   guest_booking_confirmation: ['reference', 'trackingUrl'],
   booking_status_update: ['reference', 'status', 'detail', 'trackingUrl'],
+  booking_tracking_active: ['reference', 'status', 'driver', 'phone', 'vehicle', 'eta', 'trackingUrl'],
+  booking_tracking_terminal: ['reference', 'status'],
   vendor_acceptance: ['reference', 'trackingUrl'],
   delivery_confirmation: ['reference'],
   delivery_otp: ['otp'],
   cod_switched_to_online: ['reference'],
   cod_reverted_to_cash: ['reference'],
+  admin_booking_confirmed: ['reference', 'detail', 'trackingUrl'],
+  admin_partner_assigned: ['reference', 'detail', 'trackingUrl'],
+  admin_dispatched: ['reference', 'detail', 'trackingUrl'],
 }
 
 // OTP templates cannot be deactivated, because the code paths that send them would then fail.
@@ -97,11 +112,16 @@ function resolveMsg91TemplateId(key: string, stored: string | null): string | un
     booking_verification_otp: config.MSG91_TEMPLATE_ID_BOOKING_VERIFICATION_OTP,
     guest_booking_confirmation: config.MSG91_TEMPLATE_ID_GUEST_BOOKING_CONFIRMATION,
     booking_status_update: config.MSG91_TEMPLATE_ID_BOOKING_STATUS_UPDATE,
+    booking_tracking_active: undefined,
+    booking_tracking_terminal: undefined,
     vendor_acceptance: config.MSG91_TEMPLATE_ID_VENDOR_ACCEPTANCE,
     delivery_confirmation: config.MSG91_TEMPLATE_ID_DELIVERY_CONFIRMATION,
     delivery_otp: config.MSG91_TEMPLATE_ID_DELIVERY_OTP,
     cod_switched_to_online: config.MSG91_TEMPLATE_ID_COD_SWITCHED_TO_ONLINE,
     cod_reverted_to_cash: config.MSG91_TEMPLATE_ID_COD_REVERTED_TO_CASH,
+    admin_booking_confirmed: undefined,
+    admin_partner_assigned: undefined,
+    admin_dispatched: undefined,
   }
   return ids[key as SmsTemplateKey]
 }

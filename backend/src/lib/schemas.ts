@@ -1,6 +1,11 @@
 import { z } from 'zod'
 import { istToday } from '../services/pricingMath.js'
-export const credentialsSchema = z.object({ email: z.string().email().optional(), username: z.string().min(3).optional(), password: z.string().min(8) }).refine((value) => value.email || value.username, { message: 'Email or username is required' })
+export const credentialsSchema = z.object({
+  email: z.string().email().optional(),
+  phone: z.string().regex(/^\d{10}$/).optional(),
+  username: z.string().min(3).optional(),
+  password: z.string().min(8),
+}).refine((value) => value.email || value.phone || value.username, { message: 'Email, mobile number or username is required' })
 
 export const themeModeSchema = z.enum(['light', 'dark', 'system'])
 export const clientPlatformSchema = z.enum(['web', 'mobile']).catch('web')

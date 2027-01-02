@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, ChevronDown, RefreshCw } from 'lucide-react'
-import { adminApi, type AdminOrder } from '../api/admin'
+import { adminApi, type AdminBookingNotification, type AdminOrder } from '../api/admin'
 import { adminQueryKeys, useAdminBookings, useAdminDispatchSettings, useAdminOrderMutations, useAdminDrivers, useAdminOrdersBoard, useAdminVehicles, useAdminVendors, useUpdateAdminDispatchSettings } from '../hooks/useAdminData'
 import { Modal } from '../components/Modal'
 import { adminOperationsContent as c } from '../content/admin-operations'
@@ -77,6 +77,16 @@ function paymentLabel(value?: string) {
 
 export function AdminBookingOperationsScreen({ onNotice }: { onNotice: (message: string) => void }) {
   const query = useAdminBookings()
+  const linkedBookingId = useMemo(() => {
+    const params = new URLSearchParams(window.location.search)
+    return params.get('panel') === 'booking' ? params.get('bookingId') : null
+  }, [])
+  const linkedBookingQuery = useQuery({
+    queryKey: ['admin', 'booking-link', linkedBookingId],
+    queryFn: () => adminApi.booking(linkedBookingId!),
+    enabled: Boolean(linkedBookingId),
+    retry: false,
+  })
   const featureFlags = useFeatureFlags()
   const multiServiceOrdersEnabled = isMultiServiceOrdersEnabled(featureFlags.data?.multi_service_orders_enabled)
   const boardQuery = useAdminOrdersBoard(featureFlags.data?.order_tracking_board_enabled === true)
@@ -94,7 +104,27 @@ export function AdminBookingOperationsScreen({ onNotice }: { onNotice: (message:
   const driversQuery = useAdminDrivers()
   const queryClient = useQueryClient()
   const [selected, setSelected] = useState<string | null>(null)
-  const [selectedBooking, setSelectedBooking] = useState<BookingRow | null>(null)
+  const [manualSelectedBooking, setSelectedBooking] = useState<BookingRow | null>(null)
+  const [linkedBookingDismissed, setLinkedBookingDismissed] = useState(false)
+  const selectedBooking = manualSelectedBooking
+    ?? (linkedBookingDismissed ? null : (linkedBookingQuery.data as BookingRow | undefined) ?? null)
+  const bookingNotificationsQuery = useQuery({
+    queryKey: ['admin', 'booking-notifications', selectedBooking?.id],
+    queryFn: () => selectedBooking
+      ? adminApi.bookingNotifications(selectedBooking.id)
+      : Promise.resolve([] as AdminBookingNotification[]),
+    enabled: Boolean(selectedBooking),
+  })
+  const resendBookingNotification = useMutation({
+    mutationFn: ({ bookingId, notificationId }: { bookingId: string; notificationId: string }) =>
+      adminApi.resendBookingNotification(bookingId, notificationId),
+    onSuccess: () => {
+      void bookingNotificationsQuery.refetch()
+      onNotice('Notification queued for resend.')
+    },
+    onError: (error) =>
+      onNotice(error instanceof Error ? error.message : 'Notification could not be resent.'),
+  })
   const [assigningBooking, setAssigningBooking] = useState<BookingRow | null>(null)
   const [vendorId, setVendorId] = useState('')
   const [vehicleId, setVehicleId] = useState('')
@@ -183,6 +213,8 @@ export function AdminBookingOperationsScreen({ onNotice }: { onNotice: (message:
   }
 
   return <>
+    {linkedBookingQuery.isLoading && <p role="status">Loading the linked booking…</p>}
+    {linkedBookingQuery.isError && <p role="alert">The booking linked from this notification could not be opened.</p>}
     {multiServiceOrdersEnabled && <section className="admin-view-panel" aria-label="Multi-service orders">
       <div className="view-panel-heading"><div><p className="eyebrow">{c.bookings.eyebrow}</p><h2>Multi-service orders</h2></div><button className="button button-quiet" onClick={() => void multiServiceOrdersQuery.refetch()} disabled={multiServiceOrdersQuery.isFetching}>{c.common.refresh}</button></div>
       {multiServiceOrdersQuery.isLoading && <p role="status">Loading multi-service orders…</p>}
@@ -270,7 +302,7 @@ export function AdminBookingOperationsScreen({ onNotice }: { onNotice: (message:
             <div className="admin-cancel-dialog"><p>{c.bookings.assign.hint}</p><div><button className="button button-quiet" type="button" onClick={() => setAssigningBooking(null)}>{c.bookings.assign.keepUnassigned}</button><button className="button button-primary" type="submit" disabled={!vendorId || !vehicleId || !driverId || assignOrder.isPending}>{assignOrder.isPending ? c.bookings.assign.assigning : c.bookings.assign.confirm}</button></div></div>
           </form>}
     </Modal>}
-    {selectedBooking && <Modal title={c.bookings.details.modalTitle(selectedBooking.reference || 'Booking reference unavailable')} onClose={() => setSelectedBooking(null)}>
+    {selectedBooking && <Modal title={c.bookings.details.modalTitle(selectedBooking.reference || 'Booking reference unavailable')} onClose={() => { setSelectedBooking(null); setLinkedBookingDismissed(true) }}>
       <div className="customer-booking-details">
         {selectedBooking.order_group_size && selectedBooking.order_group_size > 1 && <section>
           <h3>{selectedBooking.order_group_reference} · {selectedBooking.order_group_size} tasks in this order</h3>
@@ -321,6 +353,37 @@ export function AdminBookingOperationsScreen({ onNotice }: { onNotice: (message:
             <p>{fulfilment.item_ids?.length ?? 0} services{fulfilment.amount_paise !== undefined ? ` · ₹${(fulfilment.amount_paise / 100).toLocaleString('en-IN')}` : ''}</p>
           </li>)}</ul>
         </section> : null}
+        <section>
+          <h3>Admin notifications</h3>
+          {bookingNotificationsQuery.isLoading && <p>Loading notification status…</p>}
+          {bookingNotificationsQuery.isError && <p role="alert">Notification status could not be loaded.</p>}
+          {!bookingNotificationsQuery.isLoading && !bookingNotificationsQuery.isError && (
+            bookingNotificationsQuery.data?.length
+              ? <div className="booking-notification-list">
+                  {bookingNotificationsQuery.data.map((notification) => {
+                    const failed = notification.status === 'failed' || notification.status === 'permanent_failed'
+                    const statusLabel = formatStatus(notification.status)
+                    return <div className="booking-notification-row" key={notification.id}>
+                      <div>
+                        <strong>{formatStatus(notification.event_type.replace('booking.', ''))} · {notification.channel === 'email' ? 'Email' : 'WhatsApp'}</strong>
+                        <small>{statusLabel}{notification.provider_status ? ` · ${formatStatus(notification.provider_status)}` : ''} · {notification.attempts} attempt(s) · {notification.recipient_label}</small>
+                        {notification.last_error && <small role="alert">{notification.last_error}</small>}
+                      </div>
+                      {failed && <button
+                        className="button button-quiet"
+                        type="button"
+                        disabled={resendBookingNotification.isPending}
+                        onClick={() => resendBookingNotification.mutate({
+                          bookingId: selectedBooking.id,
+                          notificationId: notification.id,
+                        })}
+                      >Resend</button>}
+                    </div>
+                  })}
+                </div>
+              : <p>No admin notifications queued yet.</p>
+          )}
+        </section>
         <section><h3>{c.bookings.details.deliveryAccessNotes}</h3><p>{selectedBooking.access_notes || c.bookings.details.noAccessNotes}</p></section>
       </div>
     </Modal>}

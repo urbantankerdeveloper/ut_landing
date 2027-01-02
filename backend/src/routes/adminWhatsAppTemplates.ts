@@ -1,5 +1,5 @@
 import express, { Router } from 'express'
-import { requireAuth, requireRole } from '../middleware/auth.js'
+import { requireAdminScope, requireAuth, requireRole } from '../middleware/auth.js'
 import { config } from '../config.js'
 import { supabase } from '../supabase.js'
 import { invalidateWhatsAppTemplateCache } from '../services/whatsapp.js'
@@ -8,7 +8,7 @@ import { z } from 'zod'
 
 const router = Router()
 const legacyRouterAuth = (request: express.Request, response: express.Response, next: express.NextFunction) => config.featureFlags.AUTH_MOUNT_ONCE ? next() : requireAuth(request, response, next)
-router.use('/whatsapp-templates', legacyRouterAuth, requireRole('admin'))
+router.use('/whatsapp-templates', legacyRouterAuth, requireRole('admin'), requireAdminScope('super_admin'))
 const placeholderPattern = /\{\{(\w+)\}\}/g
 const keyPattern = /^[a-z][a-z0-9_]{2,63}$/
 const bodySchema = z.string().trim().min(1).max(640)
@@ -35,6 +35,9 @@ const campaignNameMap: Record<string, string | undefined> = {
   delivery_otp: config.COMBIRDS_CAMPAIGN_DELIVERY_OTP ?? config.COMBIRDS_WABA_CAMPAIGN_NAME,
   cod_switched_to_online: config.COMBIRDS_CAMPAIGN_COD_SWITCHED_TO_ONLINE ?? config.COMBIRDS_WABA_CAMPAIGN_NAME,
   cod_reverted_to_cash: config.COMBIRDS_CAMPAIGN_COD_REVERTED_TO_CASH ?? config.COMBIRDS_WABA_CAMPAIGN_NAME,
+  admin_booking_confirmed: config.COMBIRDS_CAMPAIGN_ADMIN_BOOKING_CONFIRMED ?? config.COMBIRDS_WABA_CAMPAIGN_NAME,
+  admin_partner_assigned: config.COMBIRDS_CAMPAIGN_ADMIN_PARTNER_ASSIGNED ?? config.COMBIRDS_WABA_CAMPAIGN_NAME,
+  admin_dispatched: config.COMBIRDS_CAMPAIGN_ADMIN_DISPATCHED ?? config.COMBIRDS_WABA_CAMPAIGN_NAME,
 }
 type WhatsAppTemplateRow = { template_key: string; body: string; variables: string[]; is_active: boolean; updated_at: string }
 function present(row: WhatsAppTemplateRow) {

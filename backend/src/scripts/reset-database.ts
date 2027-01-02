@@ -1,6 +1,7 @@
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readdir, readFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import { databasePool } from '../database.js'
+import { applyDatabaseMigrations } from '../lib/databaseMigrations.js'
 import { databaseResetRefusal } from '../lib/databaseGuards.js'
 import { logger } from '../lib/logger.js'
 import { supabase } from '../supabase.js'
@@ -71,6 +72,15 @@ try {
     // The canonical install is long-running DDL, so it runs without the pool's statement timeout.
     await client.query('set statement_timeout = 0')
     await client.query(sql)
+    const migrationsDirectory = resolve(process.cwd(), 'supabase', 'migrations')
+    const entries = await readdir(migrationsDirectory, { withFileTypes: true })
+    const migrations = await Promise.all(entries
+      .filter((entry) => entry.isFile() && entry.name.endsWith('.sql'))
+      .map(async (entry) => ({
+        name: entry.name,
+        sql: await readFile(resolve(migrationsDirectory, entry.name), 'utf8'),
+      })))
+    await applyDatabaseMigrations(client, migrations)
   } finally {
     client.release()
   }

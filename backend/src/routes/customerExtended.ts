@@ -18,7 +18,6 @@ import { codSwitchStatuses, codToOnlineSwitchStatuses, notifyRevertedToCash } fr
 import { loadOrderGroup } from '../services/orderGroups.js'
 import { config } from '../config.js'
 import { requireAuth } from '../middleware/auth.js'
-import { getOrCreateTrackingToken } from '../services/trackingTokens.js'
 import { resolveTrackingLocation } from '../services/trackingLocation.js'
 const catalogCacheControl = 'private, max-age=30, stale-while-revalidate=120'
 const legacyRouterAuth = (request: express.Request, response: express.Response, next: express.NextFunction) => config.featureFlags.AUTH_MOUNT_ONCE ? next() : requireAuth(request, response, next)
@@ -37,28 +36,35 @@ const statusSchema = z.object({
 router.get('/orders/:orderId/tracking', async (request, response) => {
   const { data: booking, error: bookingError } = await supabase
     .from('bookings')
-    .select('id,status,customer_id,vehicle_id,driver_id,latitude,longitude')
+    .select('id,status,customer_id,vehicle_id,driver_id,latitude,longitude,scheduled_for')
     .eq('id', request.params.orderId)
     .eq('customer_id', request.authUser!.id)
     .maybeSingle()
   if (bookingError) return databaseFailure(response, 'customerExtended.database_error', bookingError, 500)
   if (!booking) return response.status(404).json({ error: 'Booking not found' })
 
-  const { data: location, error } = await supabase
-    .from('vendor_location_updates')
-    .select('latitude,longitude,accuracy_metres,recorded_at')
-    .eq('booking_id', request.params.orderId)
-    .order('recorded_at', { ascending: false })
-    .limit(1)
-    .maybeSingle()
-  if (error) return databaseFailure(response, 'customerExtended.database_error', error, 500)
+  const terminal = ['delivered', 'cancelled'].includes(booking.status)
+  const driverAssigned = !terminal &&
+    Boolean(booking.driver_id) &&
+    ['vendor_assigned', 'accepted', 'en_route', 'arrived'].includes(booking.status)
+  const tripStarted = driverAssigned && ['en_route', 'arrived'].includes(booking.status)
+  const locationResult = tripStarted
+    ? await supabase
+      .from('vendor_location_updates')
+      .select('latitude,longitude,accuracy_metres,recorded_at')
+      .eq('booking_id', request.params.orderId)
+      .order('recorded_at', { ascending: false })
+      .limit(1)
+      .maybeSingle()
+    : { data: null, error: null }
+  if (locationResult.error) return databaseFailure(response, 'customerExtended.database_error', locationResult.error, 500)
 
   const [vehicleResult, driverResult] = await Promise.all([
-    booking.vehicle_id
+    driverAssigned && booking.vehicle_id
       ? supabase.from('vehicles').select('registration_number').eq('id', booking.vehicle_id).maybeSingle()
       : Promise.resolve({ data: null, error: null }),
-    booking.driver_id
-      ? supabase.from('drivers').select('name,latitude,longitude').eq('id', booking.driver_id).maybeSingle()
+    driverAssigned && booking.driver_id
+      ? supabase.from('drivers').select('name,mobile_e164,latitude,longitude').eq('id', booking.driver_id).maybeSingle()
       : Promise.resolve({ data: null, error: null }),
   ])
   if (vehicleResult.error || driverResult.error) {
@@ -71,43 +77,57 @@ router.get('/orders/:orderId/tracking', async (request, response) => {
     )
   }
 
-  const trackingLocation = resolveTrackingLocation(
-    booking.status,
-    location && {
-      latitude: location.latitude,
-      longitude: location.longitude,
-      accuracy: location.accuracy_metres,
-      recordedAt: location.recorded_at,
-    },
-    driverResult.data && {
-      latitude: driverResult.data.latitude,
-      longitude: driverResult.data.longitude,
-    },
-  )
+  const trackingLocation = tripStarted
+    ? resolveTrackingLocation(
+      booking.status,
+      locationResult.data && {
+        latitude: locationResult.data.latitude,
+        longitude: locationResult.data.longitude,
+        accuracy: locationResult.data.accuracy_metres,
+        recordedAt: locationResult.data.recorded_at,
+      },
+      driverResult.data && {
+        latitude: driverResult.data.latitude,
+        longitude: driverResult.data.longitude,
+      },
+    )
+    : null
   response.json({
     orderId: booking.id,
     status: booking.status,
-    latitude: trackingLocation?.latitude,
-    longitude: trackingLocation?.longitude,
-    accuracy: trackingLocation?.accuracy ?? undefined,
-    recorded_at: trackingLocation?.recordedAt ?? undefined,
-    locationSource: trackingLocation?.source,
-    customerLatitude: booking.latitude ?? undefined,
-    customerLongitude: booking.longitude ?? undefined,
-    vehicle: vehicleResult.data?.registration_number,
-    driver: driverResult.data?.name,
+    driverAssigned,
+    ...(tripStarted ? {
+      latitude: trackingLocation?.latitude,
+      longitude: trackingLocation?.longitude,
+      accuracy: trackingLocation?.accuracy ?? undefined,
+      recorded_at: trackingLocation?.recordedAt ?? undefined,
+      locationSource: trackingLocation?.source,
+      customerLatitude: booking.latitude ?? undefined,
+      customerLongitude: booking.longitude ?? undefined,
+    } : {}),
+    ...(driverAssigned ? {
+      vehicle: vehicleResult.data?.registration_number,
+      driver: driverResult.data?.name,
+      driverPhone: driverResult.data?.mobile_e164,
+      eta: booking.scheduled_for,
+    } : {}),
     trackingAvailable: trackingLocation !== null,
   })
 })
 router.get('/orders/:orderId/tracking-link', async (request, response) => {
   const { data: booking, error: bookingError } = await supabase
     .from('bookings')
-    .select('id,payment_method')
+    .select('id,payment_method,status,driver_id')
     .eq('id', request.params.orderId)
     .eq('customer_id', request.authUser!.id)
     .maybeSingle()
   if (bookingError) return databaseFailure(response, 'customer.tracking_link_lookup_failed', bookingError, 500)
   if (!booking) return response.status(404).json({ error: 'Booking not found' })
+  if (
+    !booking.driver_id ||
+    !['vendor_assigned', 'accepted', 'en_route', 'arrived'].includes(booking.status) ||
+    ['delivered', 'cancelled'].includes(booking.status)
+  ) return response.status(409).json({ error: 'Tracking is available after a delivery partner is assigned.' })
   if (booking.payment_method === 'gateway') {
     const { data: payment, error: paymentError } = await supabase
       .from('payments')
@@ -119,17 +139,12 @@ router.get('/orders/:orderId/tracking-link', async (request, response) => {
   } else if (!['cod', 'wallet'].includes(booking.payment_method)) {
     return response.status(409).json({ error: 'Tracking link is not available for this booking.' })
   }
-  try {
-    const { token } = await getOrCreateTrackingToken(booking.id)
-    response.json({ trackingUrl: `${config.FRONTEND_ORIGIN}/track/${token}` })
-  } catch (error) {
-    return failure(response, 500, 'Tracking link could not be created.', 'customer.tracking_link_failed', error)
-  }
+  response.json({ trackingUrl: `${config.FRONTEND_ORIGIN}/track/${booking.id}` })
 })
 router.post('/orders/:orderId/delivery-otp', deliveryOtpLimit, async (request, response) => {
   const { data: booking, error: bookingError } = await supabase
     .from('bookings')
-    .select('id,reference,status')
+    .select('id,reference,status,driver_id')
     .eq('id', request.params.orderId)
     .eq('customer_id', request.authUser!.id)
     .single()
@@ -138,7 +153,19 @@ router.post('/orders/:orderId/delivery-otp', deliveryOtpLimit, async (request, r
   const bookingReference = booking.reference
   if (!bookingReference) return response.status(500).json({ error: 'Booking reference is unavailable' })
 
-  const otp = crypto.randomInt(100000, 1000000).toString()
+  let driverAccountLinked = false
+  if (booking.driver_id) {
+    const { data: driver, error: driverError } = await supabase
+      .from('drivers')
+      .select('auth_user_id')
+      .eq('id', booking.driver_id)
+      .maybeSingle()
+    if (driverError) return databaseFailure(response, 'customer.delivery_otp_driver_lookup_failed', driverError, 500)
+    driverAccountLinked = Boolean(driver?.auth_user_id)
+  }
+  const otp = driverAccountLinked
+    ? crypto.randomInt(1000, 10000).toString()
+    : crypto.randomInt(100000, 1000000).toString()
   const otpHash = hashOtp(otp)
   const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString()
   const { data: profile, error: profileError } = await supabase
@@ -201,7 +228,21 @@ router.post('/orders/:orderId/delivery-otp', deliveryOtpLimit, async (request, r
 
   response.status(201).json({ otp, expiresAt, whatsappSent: smsSent, smsSent })
 })
-router.patch('/orders/:orderId/reschedule', async (request, response) => { const parsed = z.object({ scheduledFor: z.string().datetime() }).safeParse(request.body); if (!parsed.success || new Date(parsed.data.scheduledFor).getTime() <= Date.now()) return response.status(400).json({ error: 'Scheduled time must be a valid future datetime' }); const { data, error } = await supabase.from('bookings').update({ scheduled_for: parsed.data.scheduledFor, updated_at: new Date().toISOString() }).eq('id', request.params.orderId).eq('customer_id', request.authUser!.id).in('status', ['pending_vendor', 'vendor_assigned', 'accepted']).select().maybeSingle(); if (error) return databaseFailure(response, 'customerExtended.database_error', error, 400); if (!data) return response.status(409).json({ error: 'Booking cannot be rescheduled in its current state' }); void notifyCustomerOfBookingStatus(data.id, 'rescheduled'); response.json(data) })
+router.patch('/orders/:orderId/reschedule', async (request, response) => {
+  const parsed = z.object({ scheduledFor: z.string().datetime() }).safeParse(request.body)
+  if (!parsed.success || new Date(parsed.data.scheduledFor).getTime() <= Date.now()) {
+    return response.status(400).json({ error: 'Scheduled time must be a valid future datetime' })
+  }
+  const { data, error } = await supabase.rpc('enqueue_admin_notification_reschedule', {
+    p_booking_id: request.params.orderId,
+    p_actor_id: request.authUser!.id,
+    p_scheduled_for: parsed.data.scheduledFor,
+  })
+  if (error) return databaseFailure(response, 'customerExtended.database_error', error, 400)
+  if (!data) return response.status(409).json({ error: 'Booking cannot be rescheduled in its current state' })
+  void notifyCustomerOfBookingStatus(data.id, 'rescheduled')
+  response.json(data)
+})
 router.patch('/orders/:orderId/status', async (request, response) => {
   const parsed = statusSchema.safeParse(request.body)
   if (!parsed.success) return response.status(400).json({ error: 'Invalid status' })
@@ -237,6 +278,7 @@ router.post('/wallet/top-up/order', async (request, response) => { const parsed 
 router.post('/wallet/top-up/verify', async (request, response) => { const parsed = z.object({ orderId: z.string().min(1), paymentId: z.string().min(1), signature: z.string().min(1) }).safeParse(request.body); const key = process.env.RAZORPAY_KEY_ID; const secret = process.env.RAZORPAY_KEY_SECRET; if (!parsed.success || !secret) return response.status(400).json({ error: 'Invalid wallet payment verification' }); const expected = crypto.createHmac('sha256', secret).update(`${parsed.data.orderId}|${parsed.data.paymentId}`).digest('hex'); if (!signaturesMatch(expected, parsed.data.signature)) return response.status(400).json({ error: 'Invalid payment signature' }); const { data: transaction, error: lookupError } = await supabase.from('wallet_transactions').select('id,amount,provider_reference').eq('provider_reference', parsed.data.orderId).eq('customer_id', request.authUser!.id).eq('status', 'pending').maybeSingle(); if (lookupError) return response.status(500).json({ error: 'Wallet transaction could not be checked' }); if (!transaction) return response.status(404).json({ error: 'Wallet transaction not found' }); if (!key) return response.status(503).json({ error: 'Payment provider is not configured' }); try { const auth = Buffer.from(`${key}:${secret}`).toString('base64'); const providerResponse = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(parsed.data.paymentId)}`, { headers: { Authorization: `Basic ${auth}` }, signal: AbortSignal.timeout(config.EXTERNAL_FETCH_TIMEOUT_MS ?? 8000) }); if (!providerResponse.ok) return response.status(503).json({ error: 'Payment status could not be confirmed. Retry shortly.' }); const entity = await providerResponse.json() as { id?: string; order_id?: string; amount?: number; status?: string }; const expectedPaise = walletTopUpAmountInPaise(Number(transaction.amount)); if (entity.id !== parsed.data.paymentId || entity.order_id !== parsed.data.orderId || entity.amount !== expectedPaise || entity.status !== 'captured') return response.status(409).json({ error: 'Wallet payment does not match or is not yet captured.' }); } catch { return response.status(503).json({ error: 'Payment status could not be confirmed. Retry shortly.' }); } const { data, error } = await supabase.from('wallet_transactions').update({ provider_reference: parsed.data.paymentId, status: 'completed' }).eq('id', transaction.id).eq('provider_reference', parsed.data.orderId).eq('customer_id', request.authUser!.id).eq('status', 'pending').select().single(); if (error || !data) return response.status(409).json({ error: 'Wallet top-up has already been processed or changed.' }); response.json({ verified: true, transactionId: data.id }) })
 router.patch('/subscriptions/:id/status', async (request, response) => { const parsed = z.object({ status: z.enum(['paused', 'cancelled']), nextDelivery: z.string().datetime().optional() }).safeParse(request.body); if (!parsed.success) return response.status(400).json({ error: 'Invalid subscription update' }); const { data, error } = await supabase.from('subscriptions').update(Object.fromEntries(Object.entries({ status: parsed.data.status, next_delivery: parsed.data.nextDelivery }).filter(([, value]) => value !== undefined))).eq('id', request.params.id).eq('customer_id', request.authUser!.id).select().single(); if (error) return databaseFailure(response, 'customerExtended.database_error', error, 400); response.json(data) })
 router.post('/orders/:orderId/payment-method', async (request, response) => {
+  if (!config.featureFlags.cod_enabled) return response.status(403).json({ error: 'Cash on delivery is currently disabled. Choose another payment method.' })
   const parsed = z.object({ paymentMethod: z.literal('cod') }).safeParse(request.body)
   if (!parsed.success) return response.status(400).json({ error: 'Only switching to cash on delivery is supported' })
   const customerId = request.authUser!.id
@@ -267,7 +309,7 @@ router.post('/orders/:orderId/payment-method', async (request, response) => {
     const { error: insertError } = await supabase.from('payments').insert({ booking_id: paymentBookingId, provider: 'cash_on_delivery', amount_paise: orderGroup.data?.totalPaise ?? booking.quoted_amount_paise, currency: 'INR', status: 'pending' })
     if (insertError) return databaseFailure(response, 'customerExtended.database_error', insertError, 500)
   }
-  await notifyCustomerOfBooking(booking.customer_phone_e164, booking.id, booking.reference)
+  await notifyCustomerOfBooking(booking.id, booking.reference)
   void notifyCustomerOfBookingStatus(booking.id, 'payment_cod')
   await Promise.all(bookingIds.map((id) => notifyRevertedToCash(id, false)))
   response.json({ id: booking.id, paymentMethod: 'cod' })
@@ -280,7 +322,7 @@ router.post('/orders/:orderId/payment-method/online', async (request, response) 
   if (!booking) return response.status(404).json({ error: 'Booking not found' })
   if (booking.payment_method === 'gateway') return response.json({ id: booking.id, paymentMethod: 'gateway' })
   if (booking.payment_method !== 'cod') return response.status(409).json({ error: 'Payment method cannot be changed for this booking' })
-  if (!config.featureFlags.online_payment_enabled) return response.status(503).json({ error: 'Online payments are currently unavailable. Please choose cash on delivery.' })
+  if (!config.featureFlags.online_payment_enabled) return response.status(503).json({ error: 'Online payments are currently unavailable. Please choose another available payment method.' })
   if (!codToOnlineSwitchStatuses.includes(booking.status)) return response.status(409).json({ error: 'Online payment can only be chosen before delivery is completed' })
   const orderGroup = await loadOrderGroup(booking.id, customerId)
   if (orderGroup.error) return databaseFailure(response, 'customerExtended.database_error', orderGroup.error, 500)
@@ -316,7 +358,7 @@ router.get('/payments/:bookingId', async (request, response) => {
 })
 router.get('/contracts', async (request, response) => { const { data, error } = await supabase.from('customer_contracts').select('*').eq('customer_id', request.authUser!.id).order('created_at', { ascending: false }); if (error) return databaseFailure(response, 'customerExtended.database_error', error, 500); response.json(data ?? []) })
 router.post('/contracts', async (request, response) => { const parsed = z.object({ propertyType: z.string().min(2).max(40), servicePlan: z.record(z.string(), z.unknown()), address: z.string().min(3).max(240), estimate: z.number().nonnegative() }).safeParse(request.body); if (!parsed.success) return response.status(400).json({ error: 'Invalid contract request' }); const { data, error } = await supabase.from('customer_contracts').insert({ customer_id: request.authUser!.id, property_type: parsed.data.propertyType, service_plan: parsed.data.servicePlan, address: parsed.data.address, estimate: parsed.data.estimate }).select().single(); if (error) return databaseFailure(response, 'customerExtended.database_error', error, 400); response.status(201).json(data) })
-router.get('/offers', async (_request, response) => { const { data, error } = await supabase.from('coupons').select('id,code,title,discount_type,discount_value,valid_until').eq('is_active', true).or('valid_until.is.null,valid_until.gte.' + new Date().toISOString()).order('created_at', { ascending: false }); if (error) return databaseFailure(response, 'customerExtended.database_error', error, 500); response.json(data ?? []) })
+router.get('/offers', async (_request, response) => { const { data, error } = await supabase.from('coupons').select('id,code,title,discount_type,discount_value,max_discount_paise,valid_until').eq('is_active', true).or('valid_until.is.null,valid_until.gte.' + new Date().toISOString()).order('created_at', { ascending: false }); if (error) return databaseFailure(response, 'customerExtended.database_error', error, 500); response.json(data ?? []) })
 async function loadMembershipPlans() {
   const { data, error } = await supabase.from('membership_plans').select('*').eq('is_active', true).order('amount')
   if (error) throw error

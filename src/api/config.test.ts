@@ -11,6 +11,7 @@ describe('parseFeatureFlags', () => {
       order_tracking_board_enabled: false,
       vendor_earnings_realtime_enabled: false,
       online_payment_enabled: false,
+      cod_enabled: false,
       manual_assignment_mode_enabled: false,
       admin_availability_toggle_enabled: false,
       admin_dashboard_v2_enabled: false,

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { loadGoogleMapsApi, subscribeGoogleMapsAuthFailure } from '../utils/googleMapsApi'
+import { loadGoogleMapsApi } from '../utils/googleMapsApi'
 import { calculateBearing, type MapPoint } from '../utils/mapCoordinates'
 import { mapProviderResolver } from '../utils/mapProviderResolver'
 import type { MapProviderResolver } from '../utils/mapProviderResolver'
@@ -12,6 +12,8 @@ type Props = {
   lastUpdated?: string | null
   onMapClick?: (point: MapPoint) => void
   className?: string
+  provider?: 'osm' | 'google'
+  centerOnCurrentLocation?: boolean
   resolver?: MapProviderResolver
 }
 
@@ -23,16 +25,23 @@ type MapViewProps = {
 }
 
 const emptyTrail: MapPoint[] = []
-const defaultCenter: MapPoint = { lat: 13.0827, lng: 80.2707 }
-const OsmMapView = lazy(() => import('./OsmFleetMapView'))
+const OsmMapView = lazy(() => import('./OsmMapView'))
 
-export function LiveFleetMap({ vehicle, destination = null, trail = emptyTrail, lastUpdated = null, onMapClick, className = '', resolver = mapProviderResolver }: Props) {
-  const useGoogleMaps = useSyncExternalStore(resolver.subscribe, resolver.getSnapshot, () => false)
+export function AppMap({ vehicle, destination = null, trail = emptyTrail, lastUpdated = null, onMapClick, className = '', provider = 'osm', centerOnCurrentLocation = false, resolver = mapProviderResolver }: Props) {
+  const googleAvailable = useSyncExternalStore(resolver.subscribe, resolver.getSnapshot, () => false)
+  const useGoogleMaps = provider === 'google' && googleAvailable
 
   return <div className={`live-fleet-map ${className}`.trim()}>
     {useGoogleMaps
       ? <GoogleMapView vehicle={vehicle} destination={destination} trail={trail} onMapClick={onMapClick} resolver={resolver} />
-      : <Suspense fallback={<div className="google-map-loading" role="status">Loading map…</div>}><OsmMapView vehicle={vehicle} destination={destination} trail={trail} onMapClick={onMapClick} /></Suspense>}
+      : <Suspense fallback={<div className="booking-map-loading" role="status">Loading map…</div>}>
+          <OsmMapView vehicle={vehicle} destination={destination} trail={trail} onMapClick={onMapClick} centerOnCurrentLocation={centerOnCurrentLocation} />
+        </Suspense>}
+    {provider === 'google' && useGoogleMaps && <button
+      className="map-provider-switch"
+      type="button"
+      onClick={() => resolver.markUnavailable(new Error('OpenStreetMap selected by the user'))}
+    >Map not loading?</button>}
     {lastUpdated && <LastUpdatedLabel timestamp={lastUpdated} />}
   </div>
 }
@@ -54,6 +63,10 @@ function GoogleMapView({ vehicle, destination, trail, onMapClick, resolver }: Ma
   const destinationLongitude = destination?.lng
   const vehiclePoint = useMemo(() => vehicleLatitude === undefined || vehicleLongitude === undefined ? null : { lat: vehicleLatitude, lng: vehicleLongitude }, [vehicleLatitude, vehicleLongitude])
   const destinationPoint = useMemo(() => destinationLatitude === undefined || destinationLongitude === undefined ? null : { lat: destinationLatitude, lng: destinationLongitude }, [destinationLatitude, destinationLongitude])
+  const initialCameraRef = useRef({
+    center: vehiclePoint ?? destinationPoint ?? defaultCenter,
+    zoom: vehiclePoint || destinationPoint ? 15 : 11,
+  })
   const containerRef = useRef<HTMLDivElement>(null)
   const [map, setMap] = useState<google.maps.Map | null>(null)
   const mapRef = useRef<google.maps.Map | null>(null)
@@ -81,69 +94,51 @@ function GoogleMapView({ vehicle, destination, trail, onMapClick, resolver }: Ma
 
   useEffect(() => {
     let disposed = false
-    const container = containerRef.current
-    let unsubscribeAuthFailure: () => void = () => {}
-    let observer: IntersectionObserver | null = null
-    const loadMap = () => {
-      if (disposed || !container || mapRef.current || !resolver.useGoogleMaps) return
-      unsubscribeAuthFailure = subscribeGoogleMapsAuthFailure((reason) => resolver.markUnavailable(reason))
-      void loadGoogleMapsApi(resolver.apiKey).then(() => {
-        if (disposed || mapRef.current || !resolver.useGoogleMaps) return
-        const mapsApi = window.google?.maps
-        if (!mapsApi) {
-          resolver.markUnavailable(new Error('Google Maps API is unavailable after script load'))
-          return
-        }
-        try {
-          const instance = new mapsApi.Map(container, {
-            center: defaultCenter,
-            zoom: 11,
-            mapTypeControl: false,
-            streetViewControl: false,
-            fullscreenControl: false,
-            clickableIcons: false,
-          })
-          mapRef.current = instance
-          tilesLoadedListenerRef.current = instance.addListener('tilesloaded', () => {
-            if (tileLoadTimeoutRef.current !== null) {
-              window.clearTimeout(tileLoadTimeoutRef.current)
-              tileLoadTimeoutRef.current = null
-            }
-            tilesLoadedListenerRef.current?.remove()
-            tilesLoadedListenerRef.current = null
-          })
-          tileLoadTimeoutRef.current = window.setTimeout(() => {
-            resolver.markUnavailable(new Error('Google Maps tiles did not load within 15 seconds'))
-          }, 15_000)
-          dragListenerRef.current = instance.addListener('dragstart', () => {
-            followVehicleRef.current = false
-            hasPannedRef.current = true
-            setHasPanned(true)
-          })
-          clickListenerRef.current = instance.addListener('click', (event: google.maps.MapMouseEvent) => {
-            const point = event.latLng?.toJSON()
-            if (point) onMapClickRef.current?.({ lat: point.lat, lng: point.lng })
-          })
-          setMap(instance)
-        } catch (error) {
-          resolver.markUnavailable(error)
-        }
-      }).catch((error: unknown) => {
-        if (!disposed) resolver.markUnavailable(error)
-      })
-    }
-
-    if (!container) return
-    if (typeof IntersectionObserver === 'undefined') loadMap()
-    else {
-      observer = new IntersectionObserver(([entry]) => {
-        if (!entry.isIntersecting) return
-        observer?.disconnect()
-        observer = null
-        loadMap()
-      })
-      observer.observe(container)
-    }
+    void loadGoogleMapsApi(resolver.apiKey, (reason) => resolver.markUnavailable(reason)).then(() => {
+      if (disposed || !containerRef.current || !resolver.useGoogleMaps) return
+      const mapsApi = window.google?.maps
+      if (!mapsApi) {
+        resolver.markUnavailable(new Error('Google Maps API is unavailable after script load'))
+        return
+      }
+      try {
+        const instance = new mapsApi.Map(containerRef.current, {
+          center: initialCameraRef.current.center,
+          zoom: initialCameraRef.current.zoom,
+          zoomControl: false,
+          mapTypeControl: false,
+          streetViewControl: false,
+          fullscreenControl: true,
+          keyboardShortcuts: false,
+          clickableIcons: false,
+        })
+        tilesLoadedListenerRef.current = instance.addListener('tilesloaded', () => {
+          if (tileLoadTimeoutRef.current !== null) {
+            window.clearTimeout(tileLoadTimeoutRef.current)
+            tileLoadTimeoutRef.current = null
+          }
+          tilesLoadedListenerRef.current?.remove()
+          tilesLoadedListenerRef.current = null
+        })
+        tileLoadTimeoutRef.current = window.setTimeout(() => {
+          resolver.markUnavailable(new Error('Google Maps tiles did not load within 15 seconds'))
+        }, 15_000)
+        dragListenerRef.current = instance.addListener('dragstart', () => {
+          followVehicleRef.current = false
+          hasPannedRef.current = true
+          setHasPanned(true)
+        })
+        clickListenerRef.current = instance.addListener('click', (event: google.maps.MapMouseEvent) => {
+          const point = event.latLng?.toJSON()
+          if (point) onMapClickRef.current?.({ lat: point.lat, lng: point.lng })
+        })
+        setMap(instance)
+      } catch (error) {
+        resolver.markUnavailable(error)
+      }
+    }).catch((error: unknown) => {
+      if (!disposed) resolver.markUnavailable(error)
+    })
 
     return () => {
       disposed = true

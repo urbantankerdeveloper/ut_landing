@@ -16,6 +16,9 @@ until those sections pass focused validation.
   `wallet_enabled`. When set, it takes precedence over
   `FEATURE_FLAGS_JSON.wallet_enabled`; when omitted, the JSON value or the
   default applies. The resulting shared flag controls both web and Flutter.
+- `cod_enabled` defaults to `false` and can be changed in
+  `FEATURE_FLAGS_JSON`. It controls COD choices in web and Flutter and is
+  enforced by the booking and payment-method APIs.
 - Web loads the map through the shared React Query cache (60 seconds) and
   refreshes when the window regains focus. Flutter loads it at startup and
   foreground, with a 60-second HTTP cache. A failed refresh does not change
@@ -141,6 +144,7 @@ tests and any required end-to-end checks.
 | `order_tracking_board_enabled` | `true` | `true` | Show status-grouped admin/vendor boards and customer progress. |
 | `vendor_earnings_realtime_enabled` | `true` | `true` | Show unsettled delivery accruals at the 85% default share in vendor earnings; it is not payable until admin settlement. |
 | `online_payment_enabled` | `false` | `true` after both platform checkouts are verified | Expose online checkout while retaining cash on delivery. |
+| `cod_enabled` | `false` | `false` | Allow cash-on-delivery bookings and switching an unpaid online booking to cash. |
 | `manual_assignment_mode_enabled` | `false` | `false` | When enabled, stop automatic vendor broadcast and await admin assignment. |
 | `admin_availability_toggle_enabled` | `true` | `true` | Expose independent online/active controls for vendors, vehicles, and drivers; existing web vendor online control remains available when off. |
 | `admin_dashboard_v2_enabled` | `true` | `true` | Show the consolidated dashboard while retaining the existing dashboard path. |
@@ -162,9 +166,14 @@ produce a different final payout amount.
 `online_payment_enabled` is checked by the backend booking, Razorpay-order, and
 COD-to-online-switch routes; the web `BookingScreen` and `CustomerBookingsTable`;
 and the Flutter booking payment selector and booking-details action. It remains
-off until checkout is verified end to end on both platforms. COD remains
-available, and payment verification/webhook handling stays enabled for
-payments already in flight.
+off until checkout is verified end to end on both platforms. Payment
+verification/webhook handling stays enabled for payments already in flight.
+
+`cod_enabled` defaults to `false` and is controlled through
+`FEATURE_FLAGS_JSON`. The backend rejects COD bookings, checkout settlement,
+and switching an unpaid online booking to COD while it is off. Web and Flutter
+hide COD in the booking flow; online payment and payment processing for
+existing COD bookings are otherwise unchanged.
 
 `wallet_enabled` defaults to `false` and can be toggled for both clients with
 the backend `WALLET_ENABLED` environment variable. The backend gates customer wallet reads and

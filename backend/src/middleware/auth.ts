@@ -3,12 +3,12 @@ import { logger } from '../lib/logger.js'
 import { supabase } from '../supabase.js'
 import { config } from '../config.js'
 import { getCachedAuthProfile } from '../services/authCache.js'
-import { createRemoteJWKSet, jwtVerify } from 'jose'
+import { createRemoteJWKSet, decodeJwt, jwtVerify } from 'jose'
 import type { User } from '@supabase/supabase-js'
 
 let supabaseJwks: ReturnType<typeof createRemoteJWKSet> | null = null
 
-export async function resolveAuthenticatedUser(token: string): Promise<{ user: User | null; error?: Error }> {
+export async function resolveAuthenticatedUser(token: string): Promise<{ user: User | null; sessionId?: string; error?: Error }> {
   if (config.featureFlags.AUTH_LOCAL_JWT_VERIFY) {
     try {
       if (!supabaseJwks) supabaseJwks = createRemoteJWKSet(new URL(`${config.SUPABASE_URL}/auth/v1/.well-known/jwks.json`))
@@ -20,6 +20,7 @@ export async function resolveAuthenticatedUser(token: string): Promise<{ user: U
       const sub = typeof payload.sub === 'string' ? payload.sub : null
       if (!sub) throw new Error('JWT is missing sub')
       return {
+        sessionId: typeof payload.session_id === 'string' ? payload.session_id : undefined,
         user: {
           id: sub,
           aud: typeof payload.aud === 'string' ? payload.aud : 'authenticated',
@@ -35,7 +36,20 @@ export async function resolveAuthenticatedUser(token: string): Promise<{ user: U
     }
   }
   const { data, error } = await supabase.auth.getUser(token)
-  return { user: data.user ?? null, error: error ?? undefined }
+  if (!data.user) return { user: null, error: error ?? undefined }
+  try {
+    const payload = decodeJwt(token)
+    return {
+      user: data.user,
+      sessionId: typeof payload.session_id === 'string' ? payload.session_id : undefined,
+      error: error ?? undefined,
+    }
+  } catch (decodeError) {
+    logger.warn('auth.session_id_decode_failed', {
+      error: decodeError instanceof Error ? decodeError.message : 'Unknown JWT decode error',
+    })
+    return { user: data.user, error: error ?? undefined }
+  }
 }
 
 // Only these keys are copied into audit metadata. Anything else, including free text and contact details, is replaced.
@@ -76,9 +90,34 @@ export async function requireAuth(request: Request, response: Response, next: Ne
 
   const profile = config.featureFlags.AUTH_PROFILE_CACHE
     ? await getCachedAuthProfile(authUser.id)
-    : (await supabase.from('profiles').select('id,role,full_name').eq('id', authUser.id).single()).data
+    : (await supabase.from('profiles').select('id,role,full_name,admin_role,is_active').eq('id', authUser.id).single()).data
   request.authUser = authUser
   request.profile = profile ?? undefined
+  request.authSessionId = resolved.sessionId
+  if (
+    request.profile?.role === 'admin' &&
+    (request.profile.admin_role === 'super_admin' || request.profile.admin_role === 'finance')
+  ) {
+    if (!resolved.sessionId) {
+      request.adminMfaVerified = false
+    } else {
+      const { data: mfaSession, error: mfaSessionError } = await supabase
+        .from('admin_mfa_sessions')
+        .select('session_id')
+        .eq('session_id', resolved.sessionId)
+        .eq('user_id', authUser.id)
+        .gt('expires_at', new Date().toISOString())
+        .maybeSingle()
+      if (mfaSessionError) {
+        logger.error('auth.admin_mfa_session_lookup_failed', {
+          requestId: response.locals.requestId,
+          error: mfaSessionError.message,
+        })
+        return response.status(503).json({ error: 'Admin session verification is temporarily unavailable.' })
+      }
+      request.adminMfaVerified = Boolean(mfaSession)
+    }
+  }
 
   if (!request.authAuditRegistered && request.method !== 'GET' && request.method !== 'HEAD') {
     request.authAuditRegistered = true
@@ -124,7 +163,7 @@ export async function optionalAuth(request: Request, response: Response, next: N
 
   const profile = config.featureFlags.AUTH_PROFILE_CACHE
     ? await getCachedAuthProfile(resolved.user.id)
-    : (await supabase.from('profiles').select('id,role,full_name').eq('id', resolved.user.id).single()).data
+    : (await supabase.from('profiles').select('id,role,full_name,admin_role,is_active').eq('id', resolved.user.id).single()).data
   request.authUser = resolved.user
   request.profile = profile ?? undefined
   return next()
@@ -137,12 +176,34 @@ export function authenticatedRateLimitKey(request: Request, fallback: () => stri
 
 export function requireRole(...roles: string[]) {
   return (request: Request, response: Response, next: NextFunction) => {
-    if (!request.profile) return response.status(403).json({ error: 'Insufficient permissions' })
-    const adminRoles = new Set(['admin', 'super_admin', 'ops', 'finance'])
-    const isAdminRequest = roles.includes('admin')
-    const allowed = roles.includes(request.profile.role)
-      || (isAdminRequest && adminRoles.has(request.profile.role))
-    if (!allowed) return response.status(403).json({ error: 'Insufficient permissions' })
+    if (!request.profile || !roles.includes(request.profile.role)) return response.status(403).json({ error: 'Insufficient permissions' })
+    if (request.profile.role === 'admin' && !request.profile.admin_role) return response.status(403).json({ error: 'Admin permissions have not been assigned' })
     next()
+  }
+}
+
+export type AdminAccessScope = 'dashboard' | 'operations' | 'finance' | 'super_admin'
+
+const adminScopeRoles: Record<AdminAccessScope, readonly string[]> = {
+  dashboard: ['super_admin', 'operations', 'finance'],
+  operations: ['super_admin', 'operations'],
+  finance: ['super_admin', 'finance'],
+  super_admin: ['super_admin'],
+}
+
+export function requireAdminScope(scope: AdminAccessScope) {
+  return (request: Request, response: Response, next: NextFunction) => {
+    const profile = request.profile
+    if (profile?.role === 'dispatcher' && scope === 'operations') return next()
+    if (
+      profile?.role !== 'admin' ||
+      profile.is_active === false ||
+      !profile.admin_role ||
+      !adminScopeRoles[scope].includes(profile.admin_role) ||
+      ((profile.admin_role === 'super_admin' || profile.admin_role === 'finance') && request.adminMfaVerified !== true)
+    ) {
+      return response.status(403).json({ error: 'Insufficient permissions' })
+    }
+    return next()
   }
 }

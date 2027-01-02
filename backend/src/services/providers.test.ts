@@ -40,6 +40,22 @@ describe('notifyUser', () => {
     expect(mail.sendMail).not.toHaveBeenCalled()
   })
 
+  it('supports a notification-specific sender address without changing the shared mail default', async () => {
+    mailConfig.MAIL_FROM = undefined
+
+    await sendEmail(
+      'admin@example.com',
+      'Booking alert',
+      '<p>Booking</p>',
+      'Booking',
+      'Urban Tanker <alerts@example.com>',
+    )
+
+    expect(mail.sendMail).toHaveBeenCalledWith(expect.objectContaining({
+      from: 'Urban Tanker <alerts@example.com>',
+    }))
+  })
+
   it('sends email through Resend when an API key is configured', async () => {
     Object.assign(mailConfig, {
       EMAIL_PROVIDER: 'resend',

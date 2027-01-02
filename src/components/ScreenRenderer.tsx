@@ -1,32 +1,14 @@
 import { Suspense } from 'react'
-import { Navigate, useParams } from 'react-router'
+import { Navigate, useLocation, useParams } from 'react-router'
 import { lazyWithRetry } from '../utils/lazyWithRetry'
 import { ScreenSkeleton } from './ScreenSkeleton'
 import { useAuthStore } from '../stores/authStore'
 import type { ScreenId } from '../stores/navigationStore'
-import { isWorkspaceRole, screenPath, workspaceScreen } from '../routing/paths'
+import { roleFromPath, screenPath, workspaceScreen } from '../routing/paths'
 import { chromeContent as c } from '../content/chrome'
-const PublicTrackingScreen = lazyWithRetry(() => import('../screens/PublicTrackingScreen'))
-const trackingLookup = lazyWithRetry(() => import('../screens/PublicOrderTrackingLookup'))
-const screens = { home: lazyWithRetry(() => import('../screens/MarketingHomeScreen')), services: lazyWithRetry(() => import('../screens/MarketingServicesScreen')), subscriptions: lazyWithRetry(() => import('../screens/MarketingSubscriptionsScreen')), booking: lazyWithRetry(() => import('../screens/BookingScreen')), 'yearly-contract': lazyWithRetry(() => import('../screens/BookingScreen')), coupons: lazyWithRetry(() => import('../screens/PublicReferenceScreen')), tracking: trackingLookup, partner: lazyWithRetry(() => import('../screens/PartnerApplicationScreen')), terms: lazyWithRetry(() => import('../screens/PublicReferenceScreen')), policy: lazyWithRetry(() => import('../screens/PublicReferenceScreen')), account: lazyWithRetry(() => import('../screens/AccountScreen')), login: lazyWithRetry(() => import('../screens/LoginScreen')), 'request-admin-access': lazyWithRetry(() => import('../screens/RequestAdminAccessScreen')), about: lazyWithRetry(() => import('../screens/MarketingAboutScreen')) } as const
-const workspaceScreens = {
-  'customer-workspace': lazyWithRetry(() => Promise.all([
-    import('../screens/WorkspaceScreen'),
-    import('../styles/customer-workspace.scss'),
-  ]).then(([screen]) => screen)),
-  'vendor-workspace': lazyWithRetry(() => Promise.all([
-    import('../screens/WorkspaceScreen'),
-    import('../styles/vendor-workspace.scss'),
-  ]).then(([screen]) => screen)),
-  'dispatcher-workspace': lazyWithRetry(() => Promise.all([
-    import('../screens/WorkspaceScreen'),
-    import('../styles/workspace-core.scss'),
-  ]).then(([screen]) => screen)),
-  'admin-workspace': lazyWithRetry(() => Promise.all([
-    import('../screens/WorkspaceScreen'),
-    import('../styles/admin-workspace-route.scss'),
-  ]).then(([screen]) => screen)),
-} as const
+const CustomerTrackingPage = lazyWithRetry(() => import('../screens/CustomerTrackingPage'))
+const screens = { home: lazyWithRetry(() => import('../screens/MarketingHomeScreen')), services: lazyWithRetry(() => import('../screens/MarketingServicesScreen')), subscriptions: lazyWithRetry(() => import('../screens/MarketingSubscriptionsScreen')), booking: lazyWithRetry(() => import('../screens/BookingScreen')), 'yearly-contract': lazyWithRetry(() => import('../screens/BookingScreen')), coupons: lazyWithRetry(() => import('../screens/PublicReferenceScreen')), tracking: lazyWithRetry(() => import('../screens/PublicReferenceScreen')), partner: lazyWithRetry(() => import('../screens/PartnerApplicationScreen')), terms: lazyWithRetry(() => import('../screens/PublicReferenceScreen')), policy: lazyWithRetry(() => import('../screens/PublicReferenceScreen')), account: lazyWithRetry(() => import('../screens/AccountScreen')), login: lazyWithRetry(() => import('../screens/LoginScreen')), 'request-admin-access': lazyWithRetry(() => import('../screens/RequestAdminAccessScreen')), about: lazyWithRetry(() => import('../screens/MarketingAboutScreen')) } as const
+const workspaceScreens = { 'customer-workspace': lazyWithRetry(() => import('../screens/WorkspaceScreen')), 'vendor-workspace': lazyWithRetry(() => import('../screens/WorkspaceScreen')), 'dispatcher-workspace': lazyWithRetry(() => import('../screens/WorkspaceScreen')), 'admin-workspace': lazyWithRetry(() => import('../screens/WorkspaceScreen')), 'deliveryPartner-workspace': lazyWithRetry(() => import('../screens/WorkspaceScreen')) } as const
 const allScreens = { ...screens, ...workspaceScreens }
 export function ScreenRenderer({ screen }: { screen: ScreenId }) {
 	const Screen = allScreens[screen]
@@ -41,24 +23,22 @@ export function ScreenRenderer({ screen }: { screen: ScreenId }) {
 // Workspaces belong to one signed-in role. Anyone else is sent to the home page, or to their own workspace.
 export function WorkspaceRoute() {
 	const { role } = useParams()
+	const location = useLocation()
 	const user = useAuthStore((state) => state.user)
-	const pathname = window.location.pathname
-	const effectiveRole = pathname === '/admin' || pathname.startsWith('/admin/') ? 'admin' : role
-	if (!user) {
-		if (pathname === '/admin' || pathname.startsWith('/admin/')) return <Navigate to="/login" replace />
-		return <Navigate to="/" replace />
-	}
-	if (pathname === '/admin' || pathname.startsWith('/admin/')) {
-		if (!['admin', 'super_admin', 'ops', 'finance'].includes(user.role as string)) return <Navigate to="/" replace />
-	}
-	if (!isWorkspaceRole(effectiveRole) || (effectiveRole === 'admin' ? !['admin', 'super_admin', 'ops', 'finance'].includes(user.role as string) : effectiveRole !== user.role)) return <Navigate to={screenPath(workspaceScreen(user.role))} replace />
-	return <ScreenRenderer screen={workspaceScreen(effectiveRole)} />
+	if (!user) return <Navigate to="/login" replace state={{ from: location }} />
+	const pathRole = roleFromPath(location.pathname)
+	if (!role || !pathRole || pathRole !== user.role) return <Navigate to={screenPath(workspaceScreen(user.role))} replace />
+	return <ScreenRenderer screen={workspaceScreen(pathRole)} />
 }
 
 export function TrackingRoute() {
-	const { token = '' } = useParams()
-	if (!/^[A-Za-z0-9_-]+$/.test(token)) return <Navigate to="/" replace />
-	return <Suspense fallback={<ScreenSkeleton workspace={false} />}><PublicTrackingScreen token={token} /></Suspense>
+	const { token: bookingId = '' } = useParams()
+	const location = useLocation()
+	const user = useAuthStore((state) => state.user)
+	if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(bookingId)) return <Navigate to="/" replace />
+	if (!user) return <Navigate to="/login" replace state={{ from: location }} />
+	if (user.role !== 'customer') return <Navigate to={screenPath(workspaceScreen(user.role))} replace />
+	return <Suspense fallback={<ScreenSkeleton workspace={false} />}><CustomerTrackingPage bookingId={bookingId} /></Suspense>
 }
 
 function LoginLoadingScreen() {

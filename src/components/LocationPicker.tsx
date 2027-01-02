@@ -1,8 +1,8 @@
 import type { LatLngLiteral } from 'leaflet'
-import { LiveFleetMap } from './LiveFleetMap'
+import { AppMap } from './AppMap'
 
 type Props = { value: LatLngLiteral | null; onChange: (value: LatLngLiteral) => void }
 
 export function LocationPicker({ value, onChange }: Props) {
-  return <LiveFleetMap className="booking-location-map" vehicle={null} destination={value} onMapClick={onChange} />
+  return <AppMap className="booking-location-map" vehicle={null} destination={value} onMapClick={onChange} centerOnCurrentLocation />
 }

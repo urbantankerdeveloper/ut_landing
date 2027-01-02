@@ -16,6 +16,12 @@ describe('resolveFeatureFlags', () => {
     const flags = resolveFeatureFlags('{}', false)
     expect(flags.online_payment_enabled).toBe(true)
     expect(flags.wallet_enabled).toBe(false)
+    expect(flags.cod_enabled).toBe(false)
+  })
+
+  it('keeps COD disabled by default and allows the runtime flag to enable it', () => {
+    expect(resolveFeatureFlags().cod_enabled).toBe(false)
+    expect(resolveFeatureFlags('{"cod_enabled":true}').cod_enabled).toBe(true)
   })
 
   it('lets WALLET_ENABLED override the JSON flag for both clients', () => {

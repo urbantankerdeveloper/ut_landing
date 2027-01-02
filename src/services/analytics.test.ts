@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { sanitizeAnalyticsProperties, trackEvent } from './analytics'
+import { trackEvent } from './analytics'
+import { useAuthStore } from '../stores/authStore'
 
 describe('trackEvent', () => {
   let fetchMock: ReturnType<typeof vi.fn>
   let dispatchEvent: ReturnType<typeof vi.fn>
   beforeEach(() => {
-    fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
-    vi.stubGlobal('fetch', fetchMock)
+    useAuthStore.setState({ user: null, accessToken: null })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 204 })))
     vi.stubGlobal('sessionStorage', {
       getItem: vi.fn(),
       setItem: vi.fn(),
@@ -64,5 +65,21 @@ describe('trackEvent', () => {
       paymentMethod: 'wallet',
       locationDetected: true,
     })
+  })
+
+  it('does not send analytics for test-only sessions', () => {
+    useAuthStore.setState({
+      user: {
+        id: 'test-only-admin',
+        username: 'admin@urbantanker.in',
+        name: 'Test Admin',
+        role: 'admin',
+      },
+    })
+
+    trackEvent('auth.login', { role: 'admin' })
+
+    expect(window.dispatchEvent).toHaveBeenCalledOnce()
+    expect(fetch).not.toHaveBeenCalled()
   })
 })

@@ -9,6 +9,7 @@ describe('email verification code email', () => {
     expect(signIn.html).toContain('10 minutes')
     expect(emailCodeEmail('123456', 'signup').html).toContain('finish creating your account')
     expect(emailCodeEmail('123456', 'link').html).toContain('new email address')
+    expect(emailCodeEmail('123456', 'admin_mfa').html).toContain('complete your Urban Tanker admin sign-in')
   })
 })
 

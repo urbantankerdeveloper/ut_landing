@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { LiveFleetMap } from './LiveFleetMap'
+import { AppMap } from './AppMap'
 import { subscribeToRealtime } from '../services/realtime'
 import { SOCKET_URL } from '../lib/apiBase'
 import type { TrackingSnapshot } from '../api/customer'
@@ -39,7 +39,7 @@ export function LiveTrackingMap({ bookingId, snapshot }: Props) {
 
   if (!fleetPoint && !customerPoint) return <div className="tracking-map-empty">{locationContent.map.waiting}</div>
   return <div className="booking-location-map tracking-live-map tracking-live-map--compact">
-    <LiveFleetMap vehicle={fleetPoint} destination={customerPoint} trail={trail} lastUpdated={lastUpdated} />
+    <AppMap provider="google" vehicle={fleetPoint} destination={customerPoint} trail={trail} lastUpdated={lastUpdated} />
     <div className="tracking-map-legend"><span><i className="fleet-dot" /> {locationContent.map.fleet}</span>{customerPoint && <span><i className="customer-dot" /> {locationContent.map.deliveryPoint}</span>}</div>
     {snapshot.locationSource === 'registered' && !currentSocketFix && <p className="tracking-location-source-note">{locationContent.map.registeredDriverNote}</p>}
   </div>

@@ -1,7 +1,7 @@
 import { databaseFailure } from '../lib/httpErrors.js'
 import { z } from 'zod'
 import express, { Router } from 'express'
-import { requireAuth, requireRole } from '../middleware/auth.js'
+import { requireAdminScope, requireAuth, requireRole } from '../middleware/auth.js'
 import { config } from '../config.js'
 import { authSupabase, supabase } from '../supabase.js'
 import { selfieBucket } from '../services/selfie.js'
@@ -13,24 +13,74 @@ import { invalidateAuthProfile } from '../services/authCache.js'
 import { salesRowsFromFulfilments, type SalesFulfilment } from '../lib/salesReports.js'
 import { notifyVendorByEmail } from '../services/vendorNotifications.js'
 const exactCount = (range: ListWindow) => (range.mode === 'paged' ? { count: 'exact' as const } : undefined)
+function maskAdminMobile(value: string | null | undefined) {
+  const digits = value?.replace(/\D/g, '') ?? ''
+  return digits.length >= 6
+    ? `+91 ${digits.slice(-10, -8)}•••••${digits.slice(-3)}`
+    : digits ? '••••' : null
+}
 const legacyRouterAuth = (request: express.Request, response: express.Response, next: express.NextFunction) => config.featureFlags.AUTH_MOUNT_ONCE ? next() : requireAuth(request, response, next)
 const adminOnly = requireRole('admin')
 const router = Router(); router.use(legacyRouterAuth, requireRole('admin', 'dispatcher'))
-router.get('/orders', async (request, response) => { const page = Math.max(1, Number(request.query.page ?? 1)); const pageSize = Math.min(100, Math.max(1, Number(request.query.pageSize ?? 25))); const from = (page - 1) * pageSize; const to = from + pageSize - 1; let query = supabase.from('bookings').select('*', { count: 'exact' }).order('created_at', { ascending: false }).range(from, to); if (typeof request.query.status === 'string') query = query.eq('status', request.query.status); if (typeof request.query.service === 'string') query = query.eq('service_code', request.query.service); if (typeof request.query.vendorId === 'string') query = query.eq('vendor_id', request.query.vendorId); if (request.query.assigned === 'true') query = query.not('vendor_id', 'is', null); if (request.query.assigned === 'false') query = query.is('vendor_id', null); if (typeof request.query.from === 'string') query = query.gte('scheduled_for', `${request.query.from}T00:00:00.000Z`); if (typeof request.query.to === 'string') query = query.lte('scheduled_for', `${request.query.to}T23:59:59.999Z`); const { data, error, count } = await query; if (error) return databaseFailure(response, 'admin.database_error', error, 500); response.json({ rows: data ?? [], page, pageSize, total: count ?? 0 }) })
-router.get('/vendors', async (request, response) => {
-  if (request.profile?.role === 'dispatcher') {
-    const { data, error } = await supabase.from('vendors').select('id,business_name,verification,is_online').order('created_at', { ascending: false })
-    if (error) return databaseFailure(response, 'admin.vendor_list_failed', error, 500)
-    return response.json((data ?? []).map((vendor) => ({
-      id: vendor.id,
-      name: vendor.business_name,
-      business_name: vendor.business_name,
-      status: vendor.verification,
-      verification: vendor.verification,
-      is_online: vendor.is_online,
-    })))
+router.use(['/orders', '/vendors', '/partner-applications'], requireAdminScope('operations'))
+router.use(['/customers', '/coupons', '/reports', '/audit-logs'], requireAdminScope('super_admin'))
+router.get('/orders', async (request, response) => {
+  const bookingId = z.string().uuid().optional().safeParse(request.query.bookingId)
+  if (!bookingId.success) return response.status(400).json({ error: 'Invalid booking ID.' })
+  const rawSearch = typeof request.query.search === 'string' ? request.query.search.trim() : ''
+  if (rawSearch.length > 100) return response.status(400).json({ error: 'Search is too long.' })
+  const search = rawSearch
+    .replace(/[%_,().]/g, '')
+    .replaceAll("'", '')
+    .replaceAll('"', '')
+    .replaceAll('\\', '')
+    .trim()
+  if (rawSearch && !search) return response.status(400).json({ error: 'Search contains unsupported characters.' })
+  const searchBookingId = z.string().uuid().safeParse(search)
+  const exactBookingId = bookingId.data ?? (searchBookingId.success ? searchBookingId.data : undefined)
+  let matchingCustomerIds: string[] = []
+  if (search && !exactBookingId) {
+    const { data: profiles, error: profileError } = await supabase
+      .from('profiles')
+      .select('id')
+      .eq('role', 'customer')
+      .or(`full_name.ilike.%${search}%,phone_e164.ilike.%${search}%`)
+      .limit(1000)
+    if (profileError) return databaseFailure(response, 'admin.order_search_failed', profileError, 500)
+    matchingCustomerIds = (profiles ?? []).map((profile) => profile.id)
   }
-  if (request.profile?.role !== 'admin') return response.status(403).json({ error: 'Insufficient permissions' })
+  const page = Math.max(1, Number(request.query.page ?? 1))
+  const pageSize = Math.min(100, Math.max(1, Number(request.query.pageSize ?? 25)))
+  const from = (page - 1) * pageSize
+  const to = from + pageSize - 1
+  let query = supabase.from('bookings')
+    .select('id,reference,customer_id,service_code,capacity_litres,scheduled_for,address_text,latitude,longitude,quoted_amount_paise,status,cancellation_reason,created_at,updated_at,vendor_id,vehicle_id,driver_id,payment_method,profiles(full_name)', { count: 'exact' })
+    .order('created_at', { ascending: false })
+    .range(from, to)
+  if (exactBookingId) query = query.eq('id', exactBookingId)
+  if (request.query.status === 'active') {
+    query = query.in('status', ['pending_vendor', 'vendor_assigned', 'accepted', 'en_route', 'arrived'])
+  } else if (typeof request.query.status === 'string') {
+    query = query.eq('status', request.query.status)
+  }
+  if (search && !exactBookingId) {
+    const searchFilters = [`reference.ilike.%${search}%`]
+    if (matchingCustomerIds.length) {
+      searchFilters.push(`customer_id.in.(${matchingCustomerIds.join(',')})`)
+    }
+    query = query.or(searchFilters.join(','))
+  }
+  if (typeof request.query.service === 'string') query = query.eq('service_code', request.query.service)
+  if (typeof request.query.vendorId === 'string') query = query.eq('vendor_id', request.query.vendorId)
+  if (request.query.assigned === 'true') query = query.not('vendor_id', 'is', null)
+  if (request.query.assigned === 'false') query = query.is('vendor_id', null)
+  if (typeof request.query.from === 'string') query = query.gte('scheduled_for', `${request.query.from}T00:00:00.000Z`)
+  if (typeof request.query.to === 'string') query = query.lte('scheduled_for', `${request.query.to}T23:59:59.999Z`)
+  const { data, error, count } = await query
+  if (error) return databaseFailure(response, 'admin.database_error', error, 500)
+  response.json({ rows: data ?? [], page, pageSize, total: count ?? 0 })
+})
+router.get('/vendors', async (_request, response) => {
   const [vendorsResult, profilesResult] = await Promise.all([
     supabase.from('vendors').select('*').order('created_at', { ascending: false }),
     supabase.from('profiles').select('id,full_name,phone_e164,role,created_at').eq('role', 'vendor').order('created_at', { ascending: false }),
@@ -55,9 +105,68 @@ router.get('/vendors', async (request, response) => {
       account_only: true,
     }
   }))
-  response.json([...vendors, ...accountRows])
+  response.json([...vendors, ...accountRows].map((vendor) => {
+    const { phone_e164: phone, ...safeVendor } = vendor
+    return { ...safeVendor, phone_masked: maskAdminMobile(phone) }
+  }))
 })
-router.get('/vendors/:id', adminOnly, async (request, response) => { const { data, error } = await supabase.from('vendors').select('*, vehicles(*), drivers(*)').eq('id', request.params.id).single(); if (error || !data) return response.status(404).json({ error: 'Vendor not found' }); response.json(data) })
+router.get('/vendors/:id', async (request, response) => {
+  const vendorId = z.string().uuid().safeParse(request.params.id)
+  if (!vendorId.success) return response.status(400).json({ error: 'Invalid vendor ID.' })
+  const { data, error } = await supabase.from('vendors')
+    .select('id,business_name,phone_e164,service_zone,latitude,longitude,is_online,verification,created_at,vehicles(id,registration_number,capacity_litres,supported_services,is_active,verification),drivers(id,name,mobile_e164,is_active,is_online,verification)')
+    .eq('id', vendorId.data)
+    .maybeSingle()
+  if (error) return databaseFailure(response, 'admin.vendor_detail_failed', error, 500)
+  if (!data) return response.status(404).json({ error: 'Vendor not found' })
+  response.json({
+    ...data,
+    phone_masked: maskAdminMobile(data.phone_e164),
+    phone_e164: undefined,
+    drivers: (data.drivers ?? []).map((driver) => ({
+      ...driver,
+      mobile_masked: maskAdminMobile(driver.mobile_e164),
+      mobile_e164: undefined,
+    })),
+  })
+})
+router.get('/vendors/:id/documents', async (request, response) => {
+  const vendorId = z.string().uuid().safeParse(request.params.id)
+  if (!vendorId.success) return response.status(400).json({ error: 'Invalid vendor ID.' })
+  const { data: vendor, error: vendorError } = await supabase.from('vendors')
+    .select('id')
+    .eq('id', vendorId.data)
+    .maybeSingle()
+  if (vendorError) return databaseFailure(response, 'admin.vendor_document_lookup_failed', vendorError, 500)
+  if (!vendor) return response.status(404).json({ error: 'Vendor not found.' })
+  const { data: documents, error } = await supabase.from('documents')
+    .select('id,document_type,verification,expires_on,object_key,created_at')
+    .eq('owner_type', 'vendor')
+    .eq('owner_id', vendorId.data)
+    .order('created_at', { ascending: true })
+  if (error) return databaseFailure(response, 'admin.vendor_documents_failed', error, 500)
+  const signedDocuments = await Promise.all((documents ?? []).map(async (document) => {
+    const { data, error: signError } = await supabase.storage
+      .from('urban-tanker-documents')
+      .createSignedUrl(document.object_key, 300)
+    if (signError || !data) return { error: signError }
+    const storedName = document.object_key.split('/').pop() ?? document.object_key
+    const name = storedName.replace(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}-/i, '')
+    return {
+      id: document.id,
+      name,
+      documentType: document.document_type,
+      verification: document.verification,
+      expiresOn: document.expires_on,
+      createdAt: document.created_at,
+      downloadUrl: data.signedUrl,
+      expiresInSeconds: 300,
+    }
+  }))
+  const signError = signedDocuments.find((document) => 'error' in document)?.error
+  if (signError) return failure(response, 500, 'Vendor documents could not be prepared for download.', 'admin.vendor_document_sign_failed', signError)
+  response.json(signedDocuments)
+})
 router.get('/customers/:id/selfie', requireRole('admin'), async (request, response) => {
   const { data: profile, error } = await supabase.from('profiles').select('selfie_path').eq('id', request.params.id).maybeSingle()
   if (error) return databaseFailure(response, 'admin.database_error', error, 500)
@@ -95,8 +204,92 @@ router.delete('/customers/:id', adminOnly, async (request, response) => {
 router.post('/customers', adminOnly, async (request, response) => { const parsed = z.object({ email: z.string().email(), password: z.string().min(8), name: z.string().min(2).max(60), phone: z.string().min(10).max(16) }).safeParse(request.body); const phoneE164 = parsed.success ? toE164IndianMobile(parsed.data.phone) : null; if (!parsed.success || !phoneE164) return response.status(400).json({ error: 'Invalid customer' }); const { data: auth, error: authError } = await supabase.auth.admin.createUser({ email: parsed.data.email, password: parsed.data.password, email_confirm: true, user_metadata: { full_name: parsed.data.name, phone: phoneE164 }, app_metadata: { role: 'customer' } }); if (authError || !auth.user) return failure(response, 400, 'Customer user could not be created.', 'admin.customer_create_failed', authError); const { data, error } = await supabase.from('profiles').upsert({ id: auth.user.id, full_name: parsed.data.name, phone_e164: phoneE164, role: 'customer' }).select().single(); if (error) return databaseFailure(response, 'admin.customer_profile_failed', error, 400); response.status(201).json(data) })
 router.use('/coupons', adminOnly)
 router.get('/coupons', async (request, response) => { const listRange = listWindow(request.query); const { data, error, count } = await supabase.from('coupons').select('*', exactCount(listRange)).order('created_at', { ascending: false }).range(listRange.from, listRange.to); if (error) return databaseFailure(response, 'admin.database_error', error, 500); sendList(response, listRange, data ?? [], count) })
-router.post('/coupons', async (request, response) => { const parsed = z.object({ code: z.string().min(2), label: z.string().min(2), discount: z.string().min(1), expires: z.string(), active: z.boolean() }).safeParse(request.body); if (!parsed.success) return response.status(400).json({ error: 'Invalid coupon' }); const isPercentage = parsed.data.discount.includes('%'); const value = Number.parseFloat(parsed.data.discount.replace(/[^0-9.]/g, '')); const { data, error } = await supabase.from('coupons').insert({ code: parsed.data.code.toUpperCase(), title: parsed.data.label, discount_type: isPercentage ? 'percentage' : 'flat', discount_value: Number.isFinite(value) ? value : 0, valid_until: parsed.data.expires, is_active: parsed.data.active }).select().single(); if (error) return databaseFailure(response, 'admin.database_error', error, 400); await invalidateCatalog('customer.offers'); response.status(201).json(data) })
-router.patch('/coupons/:id', async (request, response) => { const parsed = z.object({ label: z.string().min(2).optional(), discount: z.string().min(1).optional(), expires: z.string().optional(), active: z.boolean().optional() }).safeParse(request.body); if (!parsed.success) return response.status(400).json({ error: 'Invalid coupon' }); const update: Record<string, unknown> = {}; if (parsed.data.label) update.title = parsed.data.label; if (parsed.data.discount) { update.discount_type = parsed.data.discount.includes('%') ? 'percentage' : 'flat'; update.discount_value = Number.parseFloat(parsed.data.discount.replace(/[^0-9.]/g, '')) || 0 } if (parsed.data.expires) update.valid_until = parsed.data.expires; if (typeof parsed.data.active === 'boolean') update.is_active = parsed.data.active; const { data, error } = await supabase.from('coupons').update(update).eq('id', request.params.id).select().single(); if (error) return databaseFailure(response, 'admin.database_error', error, 400); await invalidateCatalog('customer.offers'); response.json(data) })
+const couponDiscount = z.string().trim().regex(/^\d+(\.\d{1,2})?%?$/)
+  .refine((value) => Number.parseFloat(value.replace('%', '')) > 0)
+  .refine((value) => !value.endsWith('%') || Number.parseFloat(value) <= 100)
+router.post('/coupons', async (request, response) => {
+  const parsed = z.object({
+    code: z.string().trim().min(2).max(80),
+    label: z.string().trim().min(2).max(120),
+    discount: couponDiscount,
+    maxDiscountRupees: z.number().positive().max(10_000_000).optional(),
+    expires: z.string().date(),
+    active: z.boolean().default(true),
+  }).safeParse(request.body)
+  if (!parsed.success) return response.status(400).json({ error: 'Invalid coupon' })
+  const isPercentage = parsed.data.discount.endsWith('%')
+  const discountValue = Number.parseFloat(parsed.data.discount.replace('%', ''))
+  const { data, error } = await supabase.from('coupons').insert({
+    code: parsed.data.code.toUpperCase(),
+    title: parsed.data.label,
+    discount_type: isPercentage ? 'percentage' : 'flat',
+    discount_value: discountValue,
+    max_discount_paise: parsed.data.maxDiscountRupees == null
+      ? null
+      : Math.round(parsed.data.maxDiscountRupees * 100),
+    valid_until: `${parsed.data.expires}T23:59:59.999Z`,
+    is_active: parsed.data.active,
+  }).select().single()
+  if (error) return databaseFailure(response, 'admin.database_error', error, 400)
+  const { error: auditError } = await supabase.from('audit_logs').insert({
+    actor_id: request.authUser!.id,
+    action: 'coupon.created',
+    entity_type: 'coupon',
+    entity_id: data.id,
+    metadata: { new: data },
+  })
+  if (auditError) return failure(response, 500, 'Coupon was created, but its audit record failed. Contact engineering.', 'admin.coupon_audit_failed', auditError)
+  await invalidateCatalog('customer.offers')
+  response.status(201).json(data)
+})
+router.patch('/coupons/:id', async (request, response) => {
+  const parsed = z.object({
+    label: z.string().trim().min(2).max(120).optional(),
+    discount: couponDiscount.optional(),
+    maxDiscountRupees: z.number().positive().max(10_000_000).nullable().optional(),
+    expires: z.string().date().optional(),
+    active: z.boolean().optional(),
+  }).safeParse(request.body)
+  if (!parsed.success) return response.status(400).json({ error: 'Invalid coupon' })
+  const { data: current, error: lookupError } = await supabase.from('coupons')
+    .select('id,code,title,discount_type,discount_value,max_discount_paise,valid_until,is_active')
+    .eq('id', request.params.id)
+    .maybeSingle()
+  if (lookupError) return databaseFailure(response, 'admin.coupon_lookup_failed', lookupError, 500)
+  if (!current) return response.status(404).json({ error: 'Coupon not found.' })
+  const update: Record<string, unknown> = {}
+  if (parsed.data.label !== undefined) update.title = parsed.data.label
+  if (parsed.data.discount !== undefined) {
+    update.discount_type = parsed.data.discount.endsWith('%') ? 'percentage' : 'flat'
+    update.discount_value = Number.parseFloat(parsed.data.discount.replace('%', ''))
+  }
+  if (parsed.data.maxDiscountRupees !== undefined) {
+    update.max_discount_paise = parsed.data.maxDiscountRupees == null
+      ? null
+      : Math.round(parsed.data.maxDiscountRupees * 100)
+  }
+  if (parsed.data.expires !== undefined) {
+    update.valid_until = `${parsed.data.expires}T23:59:59.999Z`
+  }
+  if (parsed.data.active !== undefined) update.is_active = parsed.data.active
+  if (!Object.keys(update).length) return response.status(400).json({ error: 'No coupon changes were provided.' })
+  const { data, error } = await supabase.from('coupons')
+    .update(update)
+    .eq('id', request.params.id)
+    .select()
+    .single()
+  if (error) return databaseFailure(response, 'admin.database_error', error, 400)
+  const { error: auditError } = await supabase.from('audit_logs').insert({
+    actor_id: request.authUser!.id,
+    action: 'coupon.updated',
+    entity_type: 'coupon',
+    entity_id: data.id,
+    metadata: { old: current, new: data },
+  })
+  if (auditError) return failure(response, 500, 'Coupon was updated, but its audit record failed. Contact engineering.', 'admin.coupon_audit_failed', auditError)
+  await invalidateCatalog('customer.offers')
+  response.json(data)
+})
 router.delete('/coupons/:id', async (request, response) => { const { error } = await supabase.from('coupons').delete().eq('id', request.params.id); if (error) return databaseFailure(response, 'admin.database_error', error, 400); await invalidateCatalog('customer.offers'); response.status(204).send() })
 router.post('/reports', adminOnly, async (request, response) => {
   const parsed = z.object({
@@ -115,7 +308,8 @@ router.post('/reports', adminOnly, async (request, response) => {
     message: 'Vendor filtering is only supported for revenue reports.',
   }).safeParse(request.body)
   if (!parsed.success) return response.status(400).json({ error: 'Invalid report request', details: parsed.error.flatten() })
-  let query = supabase.from('bookings').select('*')
+  let query = supabase.from('bookings')
+    .select('id,reference,customer_id,customer_type,customer_phone_e164,service_code,capacity_litres,scheduled_for,address_text,quoted_amount_paise,status,created_at,updated_at,vendor_id,vehicle_id,driver_id,payment_method')
     .gte('created_at', `${parsed.data.from}T00:00:00.000Z`)
     .lte('created_at', `${parsed.data.to}T23:59:59.999Z`)
   if (parsed.data.type === 'vendors') query = query.not('vendor_id', 'is', null)
@@ -125,7 +319,19 @@ router.post('/reports', adminOnly, async (request, response) => {
   if (parsed.data.vendorId) query = query.eq('vendor_id', parsed.data.vendorId)
   const { data, error } = await query.order('created_at', { ascending: false })
   if (error) return databaseFailure(response, 'admin.database_error', error, 500)
-  const bookings = data ?? []
+  const bookings = (data ?? []).map((booking) => {
+    const digits = typeof booking.customer_phone_e164 === 'string'
+      ? booking.customer_phone_e164.replace(/\D/g, '')
+      : ''
+    const customerPhoneMasked = digits.length >= 6
+      ? `+91 ${digits.slice(-10, -8)}•••••${digits.slice(-3)}`
+      : digits ? '••••' : null
+    return {
+      ...booking,
+      customer_phone_e164: undefined,
+      customer_phone_masked: customerPhoneMasked,
+    }
+  })
   let rows: unknown[] = bookings
   if (
     parsed.data.type === 'revenue' &&
@@ -212,7 +418,24 @@ router.post('/reports', adminOnly, async (request, response) => {
     total,
   })
 })
-router.get('/partner-applications', requireRole('admin'), async (request, response) => { const status = typeof request.query.status === 'string' ? request.query.status : undefined; const listRange = listWindow(request.query); let query = supabase.from('partner_applications').select('*', exactCount(listRange)).order('created_at', { ascending: false }); if (status) query = query.eq('status', status); const { data, error, count } = await query.range(listRange.from, listRange.to); if (error) return databaseFailure(response, 'admin.database_error', error, 500); sendList(response, listRange, data ?? [], count) })
+router.get('/partner-applications', requireRole('admin'), async (request, response) => { const status = typeof request.query.status === 'string' ? request.query.status : undefined; const listRange = listWindow(request.query); let query = supabase.from('partner_applications').select('*', exactCount(listRange)).order('created_at', { ascending: false }); if (status) query = query.eq('status', status); const { data, error, count } = await query.range(listRange.from, listRange.to); if (error) return databaseFailure(response, 'admin.database_error', error, 500); sendList(response, listRange, (data ?? []).map(({ phone_e164, whatsapp_e164, ...application }) => ({ ...application, phone_masked: maskAdminMobile(phone_e164), whatsapp_masked: maskAdminMobile(whatsapp_e164) })), count) })
+router.get('/partner-applications/:id', requireRole('admin'), async (request, response) => {
+  const applicationId = z.string().uuid().safeParse(request.params.id)
+  if (!applicationId.success) return response.status(400).json({ error: 'Invalid partner application.' })
+  const { data, error } = await supabase.from('partner_applications')
+    .select('id,reference,business_name,partner_type,phone_e164,whatsapp_e164,email,service_zone,business_address,service_codes,vehicle_count,primary_registration,vehicle_capacity,years_in_operation,availability,notes,document_names,status,review_note,reviewed_at,created_at,updated_at')
+    .eq('id', applicationId.data)
+    .maybeSingle()
+  if (error) return databaseFailure(response, 'admin.partner_application_detail_failed', error, 500)
+  if (!data) return response.status(404).json({ error: 'Partner application not found.' })
+  response.json({
+    ...data,
+    phone_masked: maskAdminMobile(data.phone_e164),
+    whatsapp_masked: maskAdminMobile(data.whatsapp_e164),
+    phone_e164: undefined,
+    whatsapp_e164: undefined,
+  })
+})
 router.get('/partner-applications/:id/history', adminOnly, async (request, response) => {
   if (!z.string().uuid().safeParse(request.params.id).success) return response.status(400).json({ error: 'Invalid partner application.' })
   const { data: application, error: applicationError } = await supabase.from('partner_applications').select('id').eq('id', request.params.id).maybeSingle()
@@ -227,14 +450,23 @@ router.get('/partner-applications/:id/documents', adminOnly, async (request, res
   const { data: application, error: applicationError } = await supabase.from('partner_applications').select('id').eq('id', request.params.id).maybeSingle()
   if (applicationError) return databaseFailure(response, 'admin.partner_application_documents_failed', applicationError, 500)
   if (!application) return response.status(404).json({ error: 'Partner application not found.' })
-  const { data: documents, error: documentsError } = await supabase.from('documents').select('id,document_type,object_key').eq('owner_type', 'partner_application').eq('owner_id', request.params.id).order('created_at', { ascending: true })
+  const { data: documents, error: documentsError } = await supabase.from('documents').select('id,document_type,verification,expires_on,object_key,created_at').eq('owner_type', 'partner_application').eq('owner_id', request.params.id).order('created_at', { ascending: true })
   if (documentsError) return databaseFailure(response, 'admin.partner_application_documents_failed', documentsError, 500)
   const signedDocuments = await Promise.all((documents ?? []).map(async (document) => {
     const { data, error } = await supabase.storage.from('urban-tanker-documents').createSignedUrl(document.object_key, 300)
     if (error || !data) return { error }
     const storedName = document.object_key.split('/').pop() ?? document.object_key
     const name = storedName.replace(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}-/i, '')
-    return { id: document.id, name, documentType: document.document_type, downloadUrl: data.signedUrl, expiresInSeconds: 300 }
+    return {
+      id: document.id,
+      name,
+      documentType: document.document_type,
+      verification: document.verification,
+      expiresOn: document.expires_on,
+      createdAt: document.created_at,
+      downloadUrl: data.signedUrl,
+      expiresInSeconds: 300,
+    }
   }))
   const signError = signedDocuments.find((document) => 'error' in document)?.error
   if (signError) return failure(response, 500, 'Partner documents could not be prepared for download.', 'admin.partner_application_document_sign_failed', signError)
@@ -244,8 +476,9 @@ router.patch('/partner-applications/:id', requireRole('admin'), async (request, 
   const parsed = z.object({
     status: z.enum(['submitted', 'under_review', 'additional_info_required', 'approved', 'rejected']),
     reviewNote: z.string().trim().max(2000).optional(),
-  }).safeParse(request.body)
-  if (!parsed.success) return response.status(400).json({ error: 'Invalid partner application review.' })
+  }).refine((value) => value.status !== 'rejected' || (value.reviewNote?.length ?? 0) >= 2)
+    .safeParse(request.body)
+  if (!parsed.success) return response.status(400).json({ error: 'A rejection reason is required.' })
 
   const { data: current, error: currentError } = await supabase
     .from('partner_applications')
@@ -268,6 +501,17 @@ router.patch('/partner-applications/:id', requireRole('admin'), async (request, 
     .select()
     .single()
   if (error) return databaseFailure(response, 'admin.database_error', error, 400)
+  const { error: auditError } = await supabase.from('audit_logs').insert({
+    actor_id: request.authUser!.id,
+    action: 'partner_application.reviewed',
+    entity_type: 'partner_application',
+    entity_id: current.id,
+    metadata: {
+      old: { status: current.status },
+      new: { status: parsed.data.status, reviewNote: parsed.data.reviewNote ?? null },
+    },
+  })
+  if (auditError) return failure(response, 500, 'Partner review was saved, but its audit record failed. Contact engineering.', 'admin.partner_application_audit_failed', auditError)
 
   if (current.status !== parsed.data.status && (parsed.data.status === 'approved' || parsed.data.status === 'rejected')) {
     const approved = parsed.data.status === 'approved'
