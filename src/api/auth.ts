@@ -7,7 +7,8 @@ export type ApiAuthUser = { id?: string; username?: string; email?: string; name
 export type AuthUser = Omit<ApiAuthUser, 'role' | 'roles' | 'username'> & { username: string; role: WorkspaceRole; roles?: WorkspaceRole[] }
 export type AuthResponse = { accessToken?: string; refreshToken?: string; token?: string; user: AuthUser }
 export type ApiAuthResponse = Omit<AuthResponse, 'user'> & { user: ApiAuthUser }
-export type LoginResponse = ApiAuthResponse
+export type AdminMfaChallenge = { mfaRequired: true; challengeId: string; emailHint: string; expiresInSeconds: number; resendAfterSeconds?: number }
+export type LoginResponse = AuthResponse | AdminMfaChallenge
 export type PhoneVerifyChallenge = { challengeId: string; channel: 'whatsapp' | 'sms'; expiresInSeconds: number; resendAfterSeconds: number }
 export type PhoneVerifyResult = { verified: true; phone: string; phoneVerified: true; challengeId: string }
 export type SignupResponse = ApiAuthResponse
@@ -29,7 +30,14 @@ export function normalizeAuthUser(user: ApiAuthUser): AuthUser {
 }
 export const authApi = {
   login: async (username: string, password: string) => {
-    const response = await apiFetch<LoginResponse>('/auth/login', { method: 'POST', silent: true, successMessage: feedbackContent.success.signedIn, body: JSON.stringify(username.includes('@') ? { email: username, password } : { username, password }) })
+    const response = await apiFetch<ApiAuthResponse | AdminMfaChallenge>('/auth/login', { method: 'POST', silent: true, successMessage: feedbackContent.success.signedIn, body: JSON.stringify(username.includes('@') ? { email: username, password } : { username, password }) })
+    if ('mfaRequired' in response && response.mfaRequired) return response
+    if (!('user' in response) || !response.user?.role) throw new Error('The server did not return a valid account role.')
+    return { ...response, user: normalizeAuthUser(response.user) }
+  },
+  verifyAdminMfa: async (payload: { challengeId: string; otp: string }) => {
+    const response = await apiFetch<ApiAuthResponse>('/auth/email/admin-mfa/verify-otp', { method: 'POST', silent: true, body: JSON.stringify(payload) })
+    if (!response.user?.role) throw new Error('The server did not return a valid account role.')
     return { ...response, user: normalizeAuthUser(response.user) }
   },
   me: async () => {

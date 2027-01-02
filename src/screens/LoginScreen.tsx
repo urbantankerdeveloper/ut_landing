@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowRight, Eye, EyeOff, LogIn, ShieldCheck } from 'lucide-r
 import { SignupOtpDialog } from '../components/SignupOtpDialog'
 import { useAuthStore } from '../stores/authStore'
 import { useAppNavigation } from '../routing/useAppNavigation'
-import { authApi, normalizeAuthUser, toApiAuthRole } from '../api/auth'
+import { authApi, normalizeAuthUser, toApiAuthRole, type AdminMfaChallenge, type AuthResponse } from '../api/auth'
 import type { WorkspaceRole } from '../stores/navigationStore'
 import { ApiError } from '../api/client'
 import { useFeatureFlags } from '../hooks/useFeatureFlags'
@@ -94,6 +94,7 @@ export default function LoginScreen() {
   const [roleChoices, setRoleChoices] = useState<WorkspaceRole[]>([])
   const [roleToAdd, setRoleToAdd] = useState<SignupRole | null>(null)
   const [loginMessage, setLoginMessage] = useState('')
+  const [adminMfaChallenge, setAdminMfaChallenge] = useState<AdminMfaChallenge | null>(null)
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -116,6 +117,28 @@ export default function LoginScreen() {
   function changeMode(nextMode: AuthMode) {
     setMode(nextMode)
     if (nextMode !== 'login') setLoginMessage('')
+  }
+
+  function completeSignIn(response: AuthResponse) {
+    if (!response.user.role || !response.accessToken) throw new Error(c.messages.noWorkspaceRole)
+    const signedInUser = response.user
+    const availableRoles = signedInUser.roles?.length ? signedInUser.roles : [signedInUser.role]
+    signIn(signedInUser, response.accessToken)
+    if (roleToAdd || availableRoles.length > 1) {
+      setRoleChoices(roleToAdd && !availableRoles.includes(roleToAdd) ? [...availableRoles, roleToAdd] : availableRoles)
+      setRole(roleToAdd ?? signedInUser.role)
+      setMode('role-choice')
+      return
+    }
+    trackEvent('auth.login', { role: signedInUser.role, sessionId: sessionStorage.getItem('urban-tanker-analytics-session') ?? '' })
+    openWorkspace(signedInUser.role, { replace: true })
+  }
+
+  async function verifyAdminMfaCode(otp: string) {
+    if (!adminMfaChallenge) throw new Error('This sign-in challenge has expired. Please log in again.')
+    const response = await authApi.verifyAdminMfa({ challengeId: adminMfaChallenge.challengeId, otp })
+    completeSignIn(response)
+    setAdminMfaChallenge(null)
   }
 
   async function requestPhoneCode() {
@@ -244,19 +267,11 @@ export default function LoginScreen() {
         return
       }
       const response = await authApi.login(normalizedUsername, password)
-      if (!response.user.role) throw new Error(c.messages.noWorkspaceRole)
-      if (!response.accessToken) throw new Error(c.messages.noWorkspaceRole)
-      const signedInUser = normalizeAuthUser(response.user)
-      const availableRoles = signedInUser.roles?.length ? signedInUser.roles : [signedInUser.role]
-      signIn(signedInUser, response.accessToken)
-      if (roleToAdd || availableRoles.length > 1) {
-        setRoleChoices(roleToAdd && !availableRoles.includes(roleToAdd) ? [...availableRoles, roleToAdd] : availableRoles)
-        setRole(roleToAdd ?? signedInUser.role)
-        setMode('role-choice')
+      if (!('user' in response)) {
+        setAdminMfaChallenge(response)
         return
       }
-      trackEvent('auth.login', { role: signedInUser.role, sessionId: sessionStorage.getItem('urban-tanker-analytics-session') ?? '' })
-      openWorkspace(signedInUser.role, { replace: true })
+      completeSignIn(response)
     } catch (submissionError) {
       if (mode === 'signup' && submissionError instanceof ApiError && submissionError.status === 409 && submissionError.code === 'ACCOUNT_EXISTS') {
         setRoleToAdd(role as SignupRole)
@@ -402,6 +417,25 @@ export default function LoginScreen() {
           if (otpDialog.channel === 'mobile') setPhoneOtp(code)
           else setEmailOtp(code)
           setOtpDialog(null)
+        }}
+      />}
+      {adminMfaChallenge && <SignupOtpDialog
+        key={adminMfaChallenge.challengeId}
+        channel="email"
+        destination={adminMfaChallenge.emailHint}
+        title="Verify your admin account"
+        message={`Enter the 6-digit code sent to ${adminMfaChallenge.emailHint}.`}
+        note={`This code expires in ${Math.ceil(adminMfaChallenge.expiresInSeconds / 60)} minutes.`}
+        submitLabel="Verify and sign in"
+        busy={isSubmitting}
+        onClose={() => setAdminMfaChallenge(null)}
+        onUseCode={async (code) => {
+          setIsSubmitting(true)
+          try {
+            await verifyAdminMfaCode(code)
+          } finally {
+            setIsSubmitting(false)
+          }
         }}
       />}
     </section>

@@ -56,6 +56,39 @@ describe('authentication roles', () => {
     expect(String(fetchMock.mock.calls[1]?.[0])).toContain('/auth/select-role')
   })
 
+  it('completes admin MFA before accepting a session response', async () => {
+    const fetchMock = vi.mocked(fetch)
+    fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        mfaRequired: true,
+        challengeId: 'mfa-challenge',
+        emailHint: 'a***@example.com',
+        expiresInSeconds: 600,
+      }), { status: 202 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        accessToken: 'admin-access',
+        user: { id: 'admin-1', email: 'admin@example.com', name: 'Admin', role: 'admin', adminRole: 'super_admin' },
+      }), { status: 200 }))
+
+    const challenge = await authApi.login('admin@example.com', 'password')
+    expect(challenge).toEqual({
+      mfaRequired: true,
+      challengeId: 'mfa-challenge',
+      emailHint: 'a***@example.com',
+      expiresInSeconds: 600,
+    })
+
+    await expect(authApi.verifyAdminMfa({ challengeId: 'mfa-challenge', otp: '123456' })).resolves.toMatchObject({
+      accessToken: 'admin-access',
+      user: { id: 'admin-1', role: 'admin', adminRole: 'super_admin' },
+    })
+    expect(String(fetchMock.mock.calls[1]?.[0])).toContain('/auth/email/admin-mfa/verify-otp')
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({
+      challengeId: 'mfa-challenge',
+      otp: '123456',
+    })
+  })
+
   it('requests both signup codes and submits them with the selected account role', async () => {
     const fetchMock = vi.mocked(fetch)
     fetchMock

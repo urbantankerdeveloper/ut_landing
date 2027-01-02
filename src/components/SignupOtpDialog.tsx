@@ -5,14 +5,31 @@ type Props = {
   channel: 'mobile' | 'email'
   destination: string
   deliveryMethod?: 'whatsapp' | 'sms'
+  title?: string
+  message?: string
+  note?: string | null
+  submitLabel?: string
+  busy?: boolean
   onClose: () => void
-  onUseCode: (code: string) => void
+  onUseCode: (code: string) => void | Promise<void>
 }
 
 const emptyDigits = () => Array.from({ length: 6 }, () => '')
 
-export function SignupOtpDialog({ channel, destination, deliveryMethod, onClose, onUseCode }: Props) {
+export function SignupOtpDialog({
+  channel,
+  destination,
+  deliveryMethod,
+  title,
+  message,
+  note = 'Both codes are checked when you create your account.',
+  submitLabel = 'Use code',
+  busy = false,
+  onClose,
+  onUseCode,
+}: Props) {
   const [digits, setDigits] = useState(emptyDigits)
+  const [error, setError] = useState<string | null>(null)
   const inputRefs = useRef<Array<HTMLInputElement | null>>([])
 
   useEffect(() => {
@@ -48,15 +65,25 @@ export function SignupOtpDialog({ channel, destination, deliveryMethod, onClose,
   }
 
   const complete = digits.every(Boolean)
+  async function submitCode() {
+    if (!complete || busy) return
+    setError(null)
+    try {
+      await onUseCode(digits.join(''))
+    } catch (submitError) {
+      setError(submitError instanceof Error ? submitError.message : 'The code could not be verified. Try again.')
+    }
+  }
+
   return <Modal
-    title={`Verify your ${channel === 'mobile' ? 'mobile number' : 'email'}`}
+    title={title ?? `Verify your ${channel === 'mobile' ? 'mobile number' : 'email'}`}
     onClose={onClose}
     contentClassName="signup-otp-modal"
   >
     <div className="signup-otp-content">
-      <p>{channel === 'mobile'
+      <p>{message ?? (channel === 'mobile'
         ? `Enter the code sent by ${deliveryMethod === 'whatsapp' ? 'WhatsApp' : 'SMS'} to ${destination}.`
-        : `Enter the code sent to ${destination}.`}</p>
+        : `Enter the code sent to ${destination}.`)}</p>
       <div className="signup-otp-inputs" role="group" aria-label={`${channel} 6-digit verification code`}>
         {digits.map((digit, index) => <input
           key={index}
@@ -71,9 +98,10 @@ export function SignupOtpDialog({ channel, destination, deliveryMethod, onClose,
           onPaste={pasteCode}
         />)}
       </div>
-      <p className="signup-otp-note">Both codes are checked when you create your account.</p>
-      <button className="button button-primary button-large" type="button" onClick={() => onUseCode(digits.join(''))} disabled={!complete}>
-        Use code
+      {note && <p className="signup-otp-note">{note}</p>}
+      {error && <p className="signup-otp-note" role="alert">{error}</p>}
+      <button className="button button-primary button-large" type="button" onClick={() => void submitCode()} disabled={!complete || busy}>
+        {busy ? 'Verifying…' : submitLabel}
       </button>
     </div>
   </Modal>
